@@ -1,0 +1,155 @@
+"""Hosted payments sandbox with isolated workspaces."""
+from contextlib import closing
+from datetime import timedelta
+from html import escape
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+from uuid import uuid4
+
+from flask import Flask, abort, redirect, request, session
+from werkzeug.security import check_password_hash, generate_password_hash
+
+import ledger
+
+app = Flask(__name__)
+app.config.update(
+    SECRET_KEY=os.environ["SECRET_KEY"],
+    SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "1") == "1",
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+    MAX_CONTENT_LENGTH=4096,
+)
+if len(app.secret_key) < 32:
+    raise RuntimeError("SECRET_KEY must contain at least 32 characters.")
+
+DATA = Path(os.environ["DATA_DIR"])
+DATA.mkdir(parents=True, exist_ok=True)
+USERS = DATA / "users.sqlite3"
+with closing(ledger.connect(USERS)) as db:
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            email TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL
+        )
+    """)
+
+
+@app.after_request
+def secure_response(response):
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+        "frame-ancestors 'none'; base-uri 'none'"
+    )
+    return response
+
+
+def csrf_token():
+    if "csrf" not in session:
+        session["csrf"] = secrets.token_urlsafe(32)
+    return session["csrf"]
+
+
+def verify_form():
+    submitted = request.form.get("token", "")
+    if not secrets.compare_digest(submitted.encode(), csrf_token().encode()):
+        abort(403)
+
+
+@app.get("/health")
+def health():
+    with closing(ledger.connect(USERS)) as db:
+        db.execute("SELECT id FROM users LIMIT 1").fetchone()
+    return "OK\n"
+
+
+def auth_form(mode, error=""):
+    title = "Create account" if mode == "register" else "Sign in"
+    other = '<a href="/login">Sign in</a>' if mode == "register" else '<a href="/register">Create account</a>'
+    autocomplete = "new-password" if mode == "register" else "current-password"
+    return f"""<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} · Payments operations</title>
+<style>
+body {{color:#142e34;background:#edf3f3;font:16px system-ui,sans-serif;margin:1rem}}
+main {{background:white;max-width:25rem;margin:8vh auto;padding:1.5rem;border-radius:1rem}}
+label,input {{display:block}} input {{margin:.25rem 0 1rem;width:95%;padding:.5rem;font:inherit}}
+button {{background:#14665a;color:white;border:0;border-radius:.4rem;padding:.6rem 1rem;font:inherit}}
+[role=alert] {{color:#912f22}}
+</style><main><p>Payments operations · Simulation</p><h1>{title}</h1>
+{f'<p role="alert">{escape(error)}</p>' if error else ''}
+<form method="post"><input type="hidden" name="token" value="{csrf_token()}">
+<label>Email <input name="email" type="email" required autocomplete="username" maxlength="254"></label>
+<label>Password <input name="password" type="password" required autocomplete="{autocomplete}" maxlength="128"></label>
+<button>{title}</button></form><p>{other}</p></main></html>"""
+
+
+@app.route("/register", methods=["GET", "POST"])
+@app.route("/login", methods=["GET", "POST"])
+def authenticate():
+    mode = request.path[1:]
+    if request.method == "GET":
+        return auth_form(mode)
+    verify_form()
+    email = request.form.get("email", "").strip().lower()
+    password = request.form.get("password", "")
+    if len(email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) or not 12 <= len(password) <= 128:
+        return auth_form(mode, "Enter a valid email and a password of 12 to 128 characters."), 400
+    with closing(ledger.connect(USERS)) as db, db:
+        if mode == "register":
+            user_id = uuid4().hex
+            try:
+                db.execute("INSERT INTO users VALUES (?, ?, ?)",
+                           (user_id, email, generate_password_hash(password)))
+            except sqlite3.IntegrityError:
+                return auth_form(mode, "Could not create this account."), 409
+        else:
+            user = db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+            if user is None or not check_password_hash(user["password_hash"], password):
+                return auth_form(mode, "Email or password is incorrect."), 401
+            user_id = user["id"]
+    session.clear()
+    session["user_id"] = user_id
+    session.permanent = True
+    return redirect("/", code=303)
+
+
+@app.post("/logout")
+def logout():
+    verify_form()
+    session.clear()
+    return redirect("/login", code=303)
+
+
+@app.route("/", methods=["GET", "POST"])
+def workspace():
+    user_id = session.get("user_id", "")
+    if not re.fullmatch(r"[a-f0-9]{32}", user_id):
+        return redirect("/login", code=303)
+    if request.method == "POST":
+        verify_form()
+    error = ""
+    with closing(ledger.connect(DATA / f"{user_id}.sqlite3")) as db:
+        if not db.execute("PRAGMA user_version").fetchone()[0]:
+            ledger.initialize(db)
+            with db:
+                db.execute("PRAGMA user_version = 1")
+        if request.method == "POST":
+            try:
+                with db:
+                    ledger.mutate(db, request.form)
+            except ValueError as exc:
+                error = str(exc)
+            else:
+                return redirect("/", code=303)
+        with db:
+            db.execute("BEGIN")
+            rows = db.execute("SELECT * FROM transfers ORDER BY rowid DESC").fetchall()
+            events = db.execute("SELECT * FROM events ORDER BY seq DESC").fetchall()
+    return ledger.dashboard(rows, events, error, csrf_token()), 400 if error else 200

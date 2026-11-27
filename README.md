@@ -1,0 +1,68 @@
+# Payments Operations SaaS Sandbox
+
+A hosted USD payments simulator with email/password sign-in, isolated workspaces,
+manual transaction approval, balances, and an activity log. It supports simulated
+debit-card and credit-card funding, ACH debit funding, ACH credit payouts, and
+eligible-card payouts. **Use sample details only. No real funds move.**
+
+## Deploy on Railway
+
+1. Sign in to Railway. Choose **New Project → Deploy from GitHub repo** and
+   select `mensahenoch020-sketch/SAAS`. Grant Railway access to the repository
+   if it does not appear.
+2. In the service, add a persistent volume mounted at `/data`. Keep this
+   service at one replica. The app stores its SQLite databases on that volume.
+3. In **Variables**, set `DATA_DIR=/data` and set `SECRET_KEY` to a unique
+   random secret of at least 32 characters. If Python is installed, this
+   command generates one:
+
+   ```powershell
+   py -c "import secrets; print(secrets.token_urlsafe(48))"
+   ```
+
+   Paste the generated value into Railway only. The initial deployment may fail
+   before both variables are configured. Redeploy after setting them.
+4. Under **Settings → Networking → Public Networking**, click **Generate Domain**.
+   Railway uses the Dockerfile and checks the app at `/health`. Open the
+   generated HTTPS domain when deployment is healthy.
+5. Click **Create account** and use a password of at least 12 characters.
+   You can then open your workspace from any browser using that account.
+
+## Try manual ACH
+
+1. Choose **ACH debit funding**. Enter routing number `110000000`, account
+   number `000123456789`, and USD amount `25.00`. Check the simulated
+   authorization box and submit for review.
+2. Click **Approve**, then **Simulate settlement**. The funds become available.
+3. Try **ACH credit payout** with the same numbers and amount `10.00`.
+   Approving reserves funds. Simulate settlement to finish, or failure to
+   release the reservation. Pending incoming funds cannot be used for payouts.
+
+Routing and account number are the only bank-detail fields. The app checks the
+routing checksum and keeps only the account's last four digits. A checksum does
+not establish account ownership or ACH eligibility.
+
+## Run locally on Windows
+
+From PowerShell in the repository folder, with Python 3.12 installed:
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+$env:SECRET_KEY = $(py -c "import secrets; print(secrets.token_urlsafe(48))")
+$env:DATA_DIR = "data"
+$env:COOKIE_SECURE = "0"
+.\.venv\Scripts\python.exe -m flask --app app run --port 8765
+```
+
+Open http://127.0.0.1:8765 and keep the terminal open. Railway uses HTTPS and
+secure cookies by default.
+
+## Scope
+
+Each account owns its workspace and can approve its own simulated transactions.
+This release has no live processor, real account validation, independent staff
+approval, password reset, email verification, or production abuse controls.
+Connecting live money movement requires an approved provider for manual ACH and
+card-funded balances and payouts, secure collection, provider-driven settlement
+and reversals, and production access and reconciliation controls.
