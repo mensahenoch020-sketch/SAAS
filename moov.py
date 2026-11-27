@@ -2,6 +2,7 @@
 from base64 import b64encode
 from functools import lru_cache
 import os
+import re
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -29,11 +30,19 @@ def connection_status():
                 return "Connected. Moov accepted the API keys."
     except HTTPError as exc:
         status = exc.code
+        headers = exc.headers or {}
+        request_id = headers.get("x-request-id", "")
+        ray = headers.get("cf-ray", "")
+        content_type = headers.get("content-type", "").lower()
         exc.close()
         if status == 401:
             return "Moov could not authenticate the key pair (401). Check the public and secret test keys in Railway and redeploy."
         if status == 403:
-            return "Moov denied access to the account list (403). Check the test account's API access in Moov."
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", request_id):
+                return f"Moov denied the account-list request (403). Moov request ID: {request_id}."
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ray) and content_type.startswith("text/html"):
+                return f"The account-list request was blocked (403). Possible network restriction. Cloudflare Ray ID: {ray}."
+            return "The account-list request was denied (403). No Moov request ID was returned."
         return f"Moov returned HTTP {status}. Check the integration configuration and redeploy."
     except (URLError, TimeoutError):
         pass
