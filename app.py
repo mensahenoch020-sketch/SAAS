@@ -14,18 +14,6 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import ledger
 
-app = Flask(__name__)
-app.config.update(
-    SECRET_KEY=os.environ["SECRET_KEY"],
-    SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "1") == "1",
-    SESSION_COOKIE_HTTPONLY=True,
-    SESSION_COOKIE_SAMESITE="Lax",
-    PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
-    MAX_CONTENT_LENGTH=4096,
-)
-if len(app.secret_key) < 32:
-    raise RuntimeError("SECRET_KEY must contain at least 32 characters.")
-
 DATA = Path(os.environ["DATA_DIR"])
 DATA.mkdir(parents=True, exist_ok=True)
 USERS = DATA / "users.sqlite3"
@@ -37,6 +25,35 @@ with closing(ledger.connect(USERS)) as db:
             password_hash TEXT NOT NULL
         )
     """)
+
+
+def load_secret():
+    configured = os.environ.get("SECRET_KEY")
+    if configured:
+        return configured
+    with closing(ledger.connect(USERS)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE IF NOT EXISTS app_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        row = db.execute("SELECT value FROM app_settings WHERE name = 'session_secret'").fetchone()
+        if row:
+            return row["value"]
+        secret = secrets.token_urlsafe(48)
+        db.execute("INSERT INTO app_settings VALUES ('session_secret', ?)", (secret,))
+        return secret
+
+
+app = Flask(__name__)
+app.config.update(
+    SECRET_KEY=load_secret(),
+    SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "1") == "1",
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+    MAX_CONTENT_LENGTH=4096,
+)
+if len(app.secret_key) < 32:
+    raise RuntimeError("SECRET_KEY must contain at least 32 characters.")
+
 
 
 @app.after_request

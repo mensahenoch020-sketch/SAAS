@@ -12,16 +12,10 @@ eligible-card payouts. **Use sample details only. No real funds move.**
    if it does not appear.
 2. In the service, add a persistent volume mounted at `/data`. Keep this
    service at one replica. The app stores its SQLite databases on that volume.
-3. In **Variables**, set `DATA_DIR=/data` and set `SECRET_KEY` to a unique
-   random secret of at least 32 characters. If Python is installed, this
-   command generates one:
-
-   ```powershell
-   py -c "import secrets; print(secrets.token_urlsafe(48))"
-   ```
-
-   Paste the generated value into Railway only. The initial deployment may fail
-   before both variables are configured. Redeploy after setting them.
+3. In **Variables → Raw Editor**, paste `DATA_DIR=/data` and deploy the
+   changes. The app generates a session secret on first boot and stores it
+   on the volume. Leave `SECRET_KEY` unset for automatic generation. If the
+   initial deploy failed before the volume and variable were set, redeploy.
 4. Under **Settings → Networking → Public Networking**, click **Generate Domain**.
    Railway uses the Dockerfile and checks the app at `/health`. Open the
    generated HTTPS domain when deployment is healthy.
