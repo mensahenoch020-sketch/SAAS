@@ -1,4 +1,4 @@
-# Payments Operations SaaS Sandbox
+# Relay Wallet
 
 A hosted USD payments simulator with email/password sign-in, isolated workspaces,
 manual transaction approval, balances, and an activity log. It supports simulated
@@ -24,13 +24,18 @@ eligible-card payouts. **Use sample details only. No real funds move.**
 
 ## Try manual ACH
 
-1. Choose **ACH debit funding**. Enter routing number `110000000`, account
-   number `000123456789`, and USD amount `25.00`. Check the simulated
-   authorization box and submit for review.
-2. Click **Approve**, then **Simulate settlement**. The funds become available.
-3. Try **ACH credit payout** with the same numbers and amount `10.00`.
-   Approving reserves funds. Simulate settlement to finish, or failure to
-   release the reservation. Pending incoming funds cannot be used for payouts.
+1. Open **Add money** and choose **ACH debit funding**. Enter routing number
+   `110000000`, account number `000123456789`, and amount `25.00`. Read the
+   one-time simulation terms beside the button and click **Add $25.00**.
+2. In **Activity**, click **Simulate settlement** when ready to make the test
+   funds available.
+3. Open **Withdraw** and choose **ACH credit payout**. Use the same sample
+   numbers and enter `10.00`. Click **Submit withdrawal**, then **Approve**
+   and **Simulate settlement** in Activity. Approving reserves the funds.
+
+**Settings** shows your profile, lets you hide dashboard balances, and lets
+you change your password. A password change signs out existing sessions.
+Use **Download CSV** in Activity to export your own simulated transactions.
 
 Routing and account number are the only bank-detail fields. The app checks the
 routing checksum and keeps only the account's last four digits. A checksum does
@@ -65,7 +70,7 @@ secure cookies by default.
 
 Each account owns its workspace and can approve its own simulated transactions.
 This release has no live processor, real account validation, independent staff
-approval, password reset, email verification, or production abuse controls.
+approval, forgotten-password recovery, email verification, or production abuse controls.
 Connecting live money movement requires an approved provider for manual ACH and
 card-funded balances and payouts, secure collection, provider-driven settlement
 and reversals, and production access and reconciliation controls.

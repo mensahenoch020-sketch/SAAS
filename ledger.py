@@ -84,21 +84,25 @@ def mutate(db, data, peer_balance):
         raise ValueError("Invalid transaction reference.")
     row = db.execute("SELECT * FROM transfers WHERE id = ?", (transfer_id,)).fetchone()
     action = data.get("action")
-    if action == "create":
+    if action in {"create", "add"}:
         rail = data.get("rail")
         if rail not in RAILS:
             raise ValueError("Choose a transaction type.")
         cents = amount_cents(data.get("amount", ""))
-        if RAILS[rail][1] > 0 and data.get("authorized") != "yes":
-            raise ValueError("Confirm simulated customer authorization.")
+        funding = RAILS[rail][1] > 0
+        if funding != (action == "add"):
+            raise ValueError("Choose the matching funding or withdrawal form.")
         last4 = manual_ach_last4(data) if rail in ACH_RAILS else None
         if row:
             if (row["rail"], row["cents"], row["account_last4"]) == (rail, cents, last4):
                 return
             raise ValueError("This transaction reference has already been used.")
-        status = "review"
+        status = "pending" if funding else "review"
         db.execute("INSERT INTO transfers (id, rail, cents, status, account_last4) VALUES (?, ?, ?, ?, ?)",
                    (transfer_id, rail, cents, status, last4))
+        if funding:
+            db.execute("INSERT INTO events (transfer, status) VALUES (?, ?)",
+                       (transfer_id, "one-time simulation authorized"))
     else:
         if not row:
             raise ValueError("Transaction not found.")
@@ -134,13 +138,17 @@ ICONS = {
     "activity": '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
     "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     "lock": '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+    "out": '<path d="M4 14v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5M12 15V4m-5 5 5-5 5 5"/>',
+    "settings": '<circle cx="12" cy="12" r="3"/><path d="M12 3v3m0 12v3m9-9h-3M6 12H3m15.4-6.4-2.1 2.1m-8.6 8.6-2.1 2.1m12.8 0-2.1-2.1M7.7 7.7 5.6 5.6"/>',
     "exit": '<path d="M10 17l5-5-5-5m5 5H3m13-8h4v16h-4"/>',
 }
 VIEWS = {
     "overview": ("Overview", "overview"),
     "send": ("Send money", "send"),
-    "payments": ("ACH & cards", "bank"),
+    "payments": ("Add money", "bank"),
     "activity": ("Activity", "activity"),
+    "withdraw": ("Withdraw", "out"),
+    "settings": ("Settings", "settings"),
 }
 
 
@@ -151,10 +159,12 @@ def icon(name):
 
 
 def brand():
-    return f'<div class="brand"><span class="brand-mark">{icon("wallet")}</span>Payments Operations</div>'
+    return f'<div class="brand"><span class="brand-mark">{icon("wallet")}</span>Relay Wallet</div>'
 
 
-def dashboard(rows, events, peer_rows, peer_balance, user_id, error, token, view):
+def dashboard(rows, events, peer_rows, peer_balance, user, error, token, view, saved):
+    user_id = user["id"]
+    display_amount = (lambda _: "••••") if user["hide_balances"] else money
     available, incoming, reserved = balances(rows)
     available += peer_balance
     peer_history = []
@@ -165,7 +175,6 @@ def dashboard(rows, events, peer_rows, peer_balance, user_id, error, token, view
         peer_history.append(f'<li>{direction} {sign}{money(row["cents"])} · '
                             f'{row["created"]} UTC · {row["id"][:12]}</li>')
     peers = f'<ul class="entries">{"".join(peer_history)}</ul>' if peer_history else '<p>No transfers yet.</p>'
-    options = "".join(f'<option value="{rail}">{name}</option>' for rail, (name, _) in RAILS.items())
     activity = []
     for row in rows:
         actions = {
@@ -182,13 +191,17 @@ def dashboard(rows, events, peer_rows, peer_balance, user_id, error, token, view
     history = "".join(f'<li>{event["created"]} UTC · {event["transfer"][:12]} · '
                       f'{event["status"].title()}</li>' for event in events)
     alert = f'<p role="alert">{escape(error)}</p>' if error else ""
+    recent = "".join(activity[:4]) or '<tr><td colspan="4">No transactions yet.</td></tr>'
     overview = f"""<section class="panel"><h2>Move money</h2>
 <p>Fund your balance, send to another user, or create a payout.</p>
 <div class="quick-actions">
 <a class="button" href="/?view=send">{icon("send")} Send money</a>
-<a class="button secondary" href="/?view=payments">{icon("bank")} New ACH or card transaction</a>
-<a class="button secondary" href="/?view=activity">{icon("activity")} View activity</a>
-</div></section>"""
+<a class="button secondary" href="/?view=payments">{icon("bank")} Add money</a>
+<a class="button secondary" href="/?view=withdraw">{icon("out")} Withdraw</a>
+</div></section>
+<section class="panel"><div class="section-header"><h2>Recent ACH &amp; card activity</h2><a href="/?view=activity">All activity</a></div>
+<div class="scroll"><table><thead><tr><th>Type</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
+<tbody>{recent}</tbody></table></div></section>"""
     send = f"""<section class="panel"><h2>To another user</h2><p>Send available test funds to another registered user.</p>
 <form class="form" method="post">{fields(uuid4().hex, token)}
 <label>Recipient email <input type="email" name="recipient" required maxlength="254"></label>
@@ -196,24 +209,52 @@ def dashboard(rows, events, peer_rows, peer_balance, user_id, error, token, view
 <button name="action" value="send">Send test funds</button></form>
 </section><section class="panel"><h2>Transfers between users</h2>{peers}</section>
 """
-    payments = f"""<section class="panel"><h2>New transaction</h2><form class="form" method="post">{fields(uuid4().hex, token)}
-<label>Transaction type <select name="rail">{options}</select></label>
+    is_withdrawal = view == "withdraw"
+    options = "".join(
+        f'<option value="{rail}">{name}</option>'
+        for rail, (name, direction) in RAILS.items() if (direction < 0) == is_withdrawal
+    )
+    payment_action = "create" if is_withdrawal else "add"
+    button_label = "Submit withdrawal" if is_withdrawal else "Add money"
+    terms = "" if is_withdrawal else (
+        '<p id="funding-terms" class="terms">By selecting Add money, you authorize a one-time '
+        'simulated charge or ACH debit for the amount shown using your selected method. '
+        'Use test details only.</p>'
+    )
+    payments = f"""<section class="panel"><h2>{"Withdrawal method" if is_withdrawal else "Funding method"}</h2>
+<form class="form" method="post" data-payment-form="{payment_action}">{fields(uuid4().hex, token)}
+<label>Method <select name="rail">{options}</select></label>
 <fieldset><legend>Manual ACH</legend>
-<p>Use test numbers only. Sample routing number 110000000 and account number 000123456789.</p>
+<p>Sample routing number <code>110000000</code> and account number <code>000123456789</code>.</p>
 <label>Routing number <input name="routing" inputmode="numeric" maxlength="9" autocomplete="off"></label>
 <label>Account number <input name="account" inputmode="numeric" maxlength="17" autocomplete="off"></label>
 </fieldset>
 <label>Amount (USD) <input name="amount" required inputmode="decimal" placeholder="0.00" maxlength="10"></label>
-<label class="checkbox"><input type="checkbox" name="authorized" value="yes"> Confirm simulated customer authorization for incoming funds</label>
-<button name="action" value="create">Submit for review</button></form></section>
-"""
-    activity = f"""<section class="panel"><h2>Transactions</h2><div class="scroll"><table><thead>
+{terms}
+<input type="hidden" name="action" value="{payment_action}">
+<button type="submit">{button_label}</button></form></section>"""
+    checked = " checked" if user["hide_balances"] else ""
+    notice = '<p class="notice" role="status">Preferences saved.</p>' if saved else ""
+    settings = f"""<section class="panel"><h2>Profile</h2>
+<dl class="details"><dt>Sign-in email</dt><dd>{escape(user["email"])}</dd><dt>Wallet currency</dt><dd>USD</dd></dl></section>
+<section class="panel"><h2>Privacy</h2>{notice}
+<form class="form" method="post">{fields(uuid4().hex, token)}
+<label class="checkbox"><input type="checkbox" name="hide" value="yes"{checked}> Hide dashboard balances</label>
+<button name="action" value="privacy">Save preferences</button></form></section>
+<section class="panel"><h2>Security</h2><p>Changing your password signs you out on all devices.</p>
+<form class="form" method="post">{fields(uuid4().hex, token)}
+<label>Current password <input name="current" type="password" required maxlength="128" autocomplete="current-password"></label>
+<label>New password <input name="new" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+<label>Confirm new password <input name="confirm" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+<button name="action" value="password">Change password</button></form></section>
+<section class="panel"><h2>Documents</h2><a class="button secondary" href="/?view=export">Download test activity CSV</a></section>"""
+    activity = f"""<section class="panel"><div class="section-header"><h2>Transactions</h2><a href="/?view=export">Download CSV</a></div><div class="scroll"><table><thead>
 <tr><th>Type</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
 <tbody>{''.join(activity) or '<tr><td colspan="4">No transactions yet.</td></tr>'}</tbody></table></div></section>
 <section class="panel"><h2>Activity log</h2>{f'<ol class="entries">{history}</ol>' if history else '<p>No activity yet.</p>'}</section>
 <section class="panel"><h2>Transfers between users</h2>{peers}</section>"""
     title = VIEWS[view][0]
-    content = {"overview": overview, "send": send, "payments": payments, "activity": activity}[view]
+    content = {"overview": overview, "send": send, "payments": payments, "withdraw": payments, "activity": activity, "settings": settings}[view]
     links = []
     for name, (label, glyph) in VIEWS.items():
         current = ' aria-current="page"' if view == name else ""
@@ -222,19 +263,19 @@ def dashboard(rows, events, peer_rows, peer_balance, user_id, error, token, view
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(title)} · Payments Operations</title>
-<link rel="stylesheet" href="/static/app.css"></head>
+<title>{escape(title)} · Relay Wallet</title>
+<link rel="stylesheet" href="/static/app.css"><script src="/static/wallet.js" defer></script></head>
 <body class="shell">
 <aside class="sidebar">{brand()}<nav aria-label="Main navigation">{''.join(links)}</nav>
 <form class="logout" method="post" action="/logout">
 <input type="hidden" name="token" value="{escape(token)}">
 <button class="sign-out">{icon("exit")} Sign out</button></form></aside>
 <main class="workspace">
-<header class="page-top"><h1>{escape(title)}</h1><span class="mode">Test mode</span></header>
+<header class="page-top"><h1>{escape(title)}</h1><span class="mode">Simulation · USD</span></header>
 {alert}
 <div class="balances" aria-label="USD balances">
-<article class="balance primary"><span>{icon("wallet")} Available to send</span><strong>{money(available)}</strong></article>
-<article class="balance"><span>{icon("clock")} Incoming pending</span><strong>{money(incoming)}</strong></article>
-<article class="balance"><span>{icon("lock")} Reserved for payouts</span><strong>{money(reserved)}</strong></article>
+<article class="balance primary"><span>{icon("wallet")} Available balance</span><strong>{display_amount(available)}</strong><small>USD wallet</small></article>
+<article class="balance"><span>{icon("clock")} Incoming pending</span><strong>{display_amount(incoming)}</strong></article>
+<article class="balance"><span>{icon("lock")} Reserved for payouts</span><strong>{display_amount(reserved)}</strong></article>
 </div>{content}
 </main></body></html>"""

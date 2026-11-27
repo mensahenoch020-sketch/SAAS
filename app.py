@@ -1,5 +1,7 @@
 """Hosted payments sandbox with isolated workspaces."""
 from contextlib import closing
+import csv
+from io import StringIO
 from datetime import timedelta
 from html import escape
 import os
@@ -9,7 +11,7 @@ import secrets
 import sqlite3
 from uuid import uuid4
 
-from flask import Flask, abort, redirect, request, session
+from flask import Flask, Response, abort, redirect, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import ledger
@@ -37,6 +39,14 @@ with closing(ledger.connect(USERS)) as db:
         );
         CREATE INDEX IF NOT EXISTS peer_transfer_recipient ON peer_transfers(recipient);
     """)
+
+with closing(ledger.connect(USERS)) as db, db:
+    db.execute("BEGIN IMMEDIATE")
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
+    for column in ("hide_balances", "session_version"):
+        if column not in columns:
+            db.execute(f"ALTER TABLE users ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+
 
 
 def load_secret():
@@ -73,7 +83,7 @@ def secure_response(response):
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'none'; style-src 'self'; form-action 'self'; "
+        "default-src 'none'; style-src 'self'; script-src 'self'; form-action 'self'; "
         "frame-ancestors 'none'; base-uri 'none'"
     )
     return response
@@ -104,10 +114,11 @@ def auth_form(mode, error=""):
     autocomplete = "new-password" if mode == "register" else "current-password"
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · Payments operations</title>
+<title>{title} · Relay Wallet</title>
 <link rel="stylesheet" href="/static/app.css">
 <body class="auth-page"><main class="panel auth-box">
-{ledger.brand()}<h1>{title}</h1><p class="mode">Test mode</p>
+{ledger.brand()}<h1>{title}</h1><p class="mode">Simulation</p>
+{'<p class="notice" role="status">Password changed. Sign in with your new password.</p>' if mode == "login" and request.args.get("password_changed") == "1" else ""}
 {f'<p role="alert">{escape(error)}</p>' if error else ''}
 <form class="form" method="post"><input type="hidden" name="token" value="{csrf_token()}">
 <label>Email <input name="email" type="email" required autocomplete="username" maxlength="254"></label>
@@ -129,8 +140,9 @@ def authenticate():
     with closing(ledger.connect(USERS)) as db, db:
         if mode == "register":
             user_id = uuid4().hex
+            version = 0
             try:
-                db.execute("INSERT INTO users VALUES (?, ?, ?)",
+                db.execute("INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)",
                            (user_id, email, generate_password_hash(password)))
             except sqlite3.IntegrityError:
                 return auth_form(mode, "Could not create this account."), 409
@@ -139,8 +151,10 @@ def authenticate():
             if user is None or not check_password_hash(user["password_hash"], password):
                 return auth_form(mode, "Email or password is incorrect."), 401
             user_id = user["id"]
+            version = user["session_version"]
     session.clear()
     session["user_id"] = user_id
+    session["version"] = version
     session.permanent = True
     return redirect("/", code=303)
 
@@ -188,6 +202,47 @@ def send_test_funds(db, user_id, data, adjustment):
     """, (transfer_id, user_id, recipient_id, cents))
 
 
+def update_settings(user, data):
+    with closing(ledger.connect(USERS)) as db, db:
+        if data.get("action") == "privacy":
+            db.execute("UPDATE users SET hide_balances = ? WHERE id = ?",
+                       (int(data.get("hide") == "yes"), user["id"]))
+            return redirect("/?view=settings&saved=1", code=303)
+        current, new = data.get("current", ""), data.get("new", "")
+        if not check_password_hash(user["password_hash"], current):
+            raise ValueError("The current password is incorrect.")
+        if not 12 <= len(new) <= 128 or new != data.get("confirm"):
+            raise ValueError("Use 12 to 128 characters and make sure the new passwords match.")
+        changed = db.execute("""
+            UPDATE users SET password_hash = ?, session_version = session_version + 1
+            WHERE id = ? AND session_version = ?
+        """, (generate_password_hash(new), user["id"], user["session_version"]))
+        if not changed.rowcount:
+            raise ValueError("Your password changed in another session. Sign in again.")
+    session.clear()
+    return redirect("/login?password_changed=1", code=303)
+
+
+def transaction_export(rows, peers, user_id):
+    entries = [
+        (row["created"], row["id"], ledger.RAILS[row["rail"]][0],
+         row["cents"] * ledger.RAILS[row["rail"]][1], row["status"])
+        for row in rows
+    ]
+    for row in peers:
+        sent = row["sender"] == user_id
+        entries.append((row["created"], row["id"], "Wallet transfer sent" if sent else "Wallet transfer received",
+                        -row["cents"] if sent else row["cents"], "settled"))
+    output = StringIO()
+    writer = csv.writer(output)
+    writer.writerow(("Date (UTC)", "Reference", "Type", "Amount (USD)", "Status", "Environment"))
+    for date, reference, kind, cents, status in sorted(entries, reverse=True):
+        value = ledger.money(abs(cents)).replace("$", "").replace(",", "")
+        writer.writerow((date, reference, kind, ("-" if cents < 0 else "") + value, status, "Simulation"))
+    return Response(output.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="relay-wallet-test-activity.csv"'})
+
+
 @app.route("/", methods=["GET", "POST"])
 def workspace():
     user_id = session.get("user_id", "")
@@ -196,16 +251,28 @@ def workspace():
     if request.method == "POST":
         verify_form()
     view = request.args.get("view", "overview")
-    if view not in ledger.VIEWS:
+    with closing(ledger.connect(USERS)) as db:
+        user = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    if user is None or user["session_version"] != session.get("version", 0):
+        session.clear()
+        return redirect("/login", code=303)
+    if view not in {*ledger.VIEWS, "export"}:
         abort(404)
     error = ""
+    if request.method == "POST" and request.form.get("action") in {"privacy", "password"}:
+        try:
+            return update_settings(user, request.form)
+        except ValueError as exc:
+            view, error = "settings", str(exc)
+    elif request.method == "POST" and view == "export":
+        abort(405)
     with closing(ledger.connect(DATA / f"{user_id}.sqlite3")) as db:
         if not db.execute("PRAGMA user_version").fetchone()[0]:
             ledger.initialize(db)
             with db:
                 db.execute("PRAGMA user_version = 1")
         db.execute("ATTACH DATABASE ? AS accounts", (str(USERS),))
-        if request.method == "POST":
+        if request.method == "POST" and not error:
             action = request.form.get("action")
             try:
                 with db:
@@ -218,7 +285,7 @@ def workspace():
                         ledger.mutate(db, request.form, adjustment)
             except ValueError as exc:
                 error = str(exc)
-                view = {"send": "send", "create": "payments"}.get(action, "activity")
+                view = {"send": "send", "add": "payments", "create": "withdraw"}.get(action, "activity")
             else:
                 destination = "send" if action == "send" else "activity"
                 return redirect(f"/?view={destination}", code=303)
@@ -227,6 +294,9 @@ def workspace():
             peers = peer_transfers(db, user_id)
             rows = db.execute("SELECT * FROM transfers ORDER BY rowid DESC").fetchall()
             events = db.execute("SELECT * FROM events ORDER BY seq DESC").fetchall()
+    if view == "export":
+        return transaction_export(rows, peers, user_id)
     return ledger.dashboard(
-        rows, events, peers, peer_balance(peers, user_id), user_id, error, csrf_token(), view
+        rows, events, peers, peer_balance(peers, user_id), user, error, csrf_token(), view,
+        request.args.get("saved") == "1"
     ), 400 if error else 200
