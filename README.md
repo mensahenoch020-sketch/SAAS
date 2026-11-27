@@ -36,6 +36,15 @@ Routing and account number are the only bank-detail fields. The app checks the
 routing checksum and keeps only the account's last four digits. A checksum does
 not establish account ownership or ACH eligibility.
 
+## Send to another user
+
+Create two sandbox accounts with different emails. Settle a funding transaction
+in the sender's workspace. Under **Send money**, enter the registered recipient
+email and amount, then click **Send test funds**. The amount immediately moves
+from the sender's available balance to the recipient's, and the same transfer
+reference appears in both histories. The recipient can then test an ACH payout.
+Transfers use simulated funds.
+
 ## Run locally on Windows
 
 From PowerShell in the repository folder, with Python 3.12 installed:

@@ -68,8 +68,17 @@ def balances(rows):
     return available - reserved, incoming, reserved
 
 
-def mutate(db, data):
-    db.execute("BEGIN IMMEDIATE")
+def amount_cents(raw):
+    if not re.fullmatch(r"[0-9]{1,7}(\.[0-9]{1,2})?", raw):
+        raise ValueError("Enter a valid USD amount.")
+    dollars, _, fraction = raw.partition(".")
+    cents = int(dollars) * 100 + int(fraction.ljust(2, "0"))
+    if cents <= 0:
+        raise ValueError("Enter an amount greater than zero.")
+    return cents
+
+
+def mutate(db, data, peer_balance):
     transfer_id = data.get("id", "")
     if not re.fullmatch(r"[a-f0-9]{32}", transfer_id):
         raise ValueError("Invalid transaction reference.")
@@ -77,13 +86,9 @@ def mutate(db, data):
     action = data.get("action")
     if action == "create":
         rail = data.get("rail")
-        raw = data.get("amount", "")
-        if rail not in RAILS or not re.fullmatch(r"[0-9]{1,7}(\.[0-9]{1,2})?", raw):
-            raise ValueError("Choose a transaction type and enter a valid USD amount.")
-        dollars, _, fraction = raw.partition(".")
-        cents = int(dollars) * 100 + int(fraction.ljust(2, "0"))
-        if cents <= 0:
-            raise ValueError("Enter an amount greater than zero.")
+        if rail not in RAILS:
+            raise ValueError("Choose a transaction type.")
+        cents = amount_cents(data.get("amount", ""))
         if RAILS[rail][1] > 0 and data.get("authorized") != "yes":
             raise ValueError("Confirm simulated customer authorization.")
         last4 = manual_ach_last4(data) if rail in ACH_RAILS else None
@@ -106,7 +111,7 @@ def mutate(db, data):
             raise ValueError("This action is unavailable for the current status.")
         if action == "approve" and RAILS[row["rail"]][1] < 0:
             available, _, _ = balances(db.execute("SELECT * FROM transfers"))
-            if row["cents"] > available:
+            if row["cents"] > available + peer_balance:
                 raise ValueError("Insufficient available funds. Pending funds cannot be paid out.")
         db.execute("UPDATE transfers SET status = ? WHERE id = ?", (status, transfer_id))
     db.execute("INSERT INTO events (transfer, status) VALUES (?, ?)", (transfer_id, status))
@@ -121,8 +126,17 @@ def fields(transfer_id, token):
             f'<input type="hidden" name="id" value="{transfer_id}">')
 
 
-def dashboard(rows, events, error, token):
+def dashboard(rows, events, peer_rows, peer_balance, user_id, error, token):
     available, incoming, reserved = balances(rows)
+    available += peer_balance
+    peer_history = []
+    for row in peer_rows:
+        sent = row["sender"] == user_id
+        direction = "Sent" if sent else "Received"
+        sign = "−" if sent else "+"
+        peer_history.append(f'<li>{direction} {sign}{money(row["cents"])} · '
+                            f'{row["created"]} UTC · {row["id"][:12]}</li>')
+    peers = f'<ul>{"".join(peer_history)}</ul>' if peer_history else '<p>No transfers yet.</p>'
     options = "".join(f'<option value="{rail}">{name}</option>' for rail, (name, _) in RAILS.items())
     activity = []
     for row in rows:
@@ -163,6 +177,12 @@ form:has(select[name=rail]):not(:has(option[value^=ach_]:checked)) fieldset {{ d
 <div class="balances"><article>Available to send<strong>{money(available)}</strong></article>
 <article>Incoming pending<strong>{money(incoming)}</strong></article>
 <article>Reserved for payouts<strong>{money(reserved)}</strong></article></div>
+<section><h2>Send money</h2><p>Send available test funds to another registered user.</p>
+<form method="post">{fields(uuid4().hex, token)}
+<label>Recipient email <input type="email" name="recipient" required maxlength="254"></label>
+<label>Amount (USD) <input name="amount" required inputmode="decimal" placeholder="0.00" maxlength="10"></label>
+<button name="action" value="send">Send test funds</button></form>
+<h3>Transfers between users</h3>{peers}</section>
 <section><h2>New transaction</h2><form method="post">{fields(uuid4().hex, token)}
 <label>Transaction type <select name="rail">{options}</select></label>
 <fieldset><legend>Manual ACH</legend>

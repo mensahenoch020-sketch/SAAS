@@ -25,6 +25,18 @@ with closing(ledger.connect(USERS)) as db:
             password_hash TEXT NOT NULL
         )
     """)
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS peer_transfers (
+            id TEXT NOT NULL,
+            sender TEXT NOT NULL REFERENCES users(id),
+            recipient TEXT NOT NULL REFERENCES users(id),
+            cents INTEGER NOT NULL CHECK(cents > 0),
+            created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (sender, id),
+            CHECK(sender <> recipient)
+        );
+        CREATE INDEX IF NOT EXISTS peer_transfer_recipient ON peer_transfers(recipient);
+    """)
 
 
 def load_secret():
@@ -144,6 +156,42 @@ def logout():
     return redirect("/login", code=303)
 
 
+def peer_transfers(db, user_id):
+    return db.execute("""
+        SELECT * FROM accounts.peer_transfers WHERE sender = ? OR recipient = ?
+        ORDER BY rowid DESC
+    """, (user_id, user_id)).fetchall()
+
+
+def peer_balance(rows, user_id):
+    return sum(row["cents"] if row["recipient"] == user_id else -row["cents"] for row in rows)
+
+
+def send_test_funds(db, user_id, data, adjustment):
+    transfer_id = data.get("id", "")
+    if not re.fullmatch(r"[a-f0-9]{32}", transfer_id):
+        raise ValueError("Invalid transaction reference.")
+    cents = ledger.amount_cents(data.get("amount", ""))
+    email = data.get("recipient", "").strip().lower()
+    recipient = db.execute("SELECT id FROM accounts.users WHERE email = ?", (email,)).fetchone()
+    if not recipient or recipient["id"] == user_id:
+        raise ValueError("Enter the email of another registered user.")
+    recipient_id = recipient["id"]
+    existing = db.execute("""
+        SELECT recipient, cents FROM accounts.peer_transfers WHERE sender = ? AND id = ?
+    """, (user_id, transfer_id)).fetchone()
+    if existing:
+        if (existing["recipient"], existing["cents"]) == (recipient_id, cents):
+            return
+        raise ValueError("This transfer reference has already been used.")
+    available, _, _ = ledger.balances(db.execute("SELECT * FROM transfers"))
+    if cents > available + adjustment:
+        raise ValueError("Insufficient available funds. Pending funds cannot be sent.")
+    db.execute("""
+        INSERT INTO accounts.peer_transfers (id, sender, recipient, cents) VALUES (?, ?, ?, ?)
+    """, (transfer_id, user_id, recipient_id, cents))
+
+
 @app.route("/", methods=["GET", "POST"])
 def workspace():
     user_id = session.get("user_id", "")
@@ -157,16 +205,26 @@ def workspace():
             ledger.initialize(db)
             with db:
                 db.execute("PRAGMA user_version = 1")
+        db.execute("ATTACH DATABASE ? AS accounts", (str(USERS),))
         if request.method == "POST":
             try:
                 with db:
-                    ledger.mutate(db, request.form)
+                    # Lock both databases before checking the shared available balance.
+                    db.execute("BEGIN IMMEDIATE")
+                    adjustment = peer_balance(peer_transfers(db, user_id), user_id)
+                    if request.form.get("action") == "send":
+                        send_test_funds(db, user_id, request.form, adjustment)
+                    else:
+                        ledger.mutate(db, request.form, adjustment)
             except ValueError as exc:
                 error = str(exc)
             else:
                 return redirect("/", code=303)
         with db:
             db.execute("BEGIN")
+            peers = peer_transfers(db, user_id)
             rows = db.execute("SELECT * FROM transfers ORDER BY rowid DESC").fetchall()
             events = db.execute("SELECT * FROM events ORDER BY seq DESC").fetchall()
-    return ledger.dashboard(rows, events, error, csrf_token()), 400 if error else 200
+    return ledger.dashboard(
+        rows, events, peers, peer_balance(peers, user_id), user_id, error, csrf_token()
+    ), 400 if error else 200
