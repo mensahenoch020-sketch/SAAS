@@ -73,7 +73,7 @@ def secure_response(response):
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+        "default-src 'none'; style-src 'self'; form-action 'self'; "
         "frame-ancestors 'none'; base-uri 'none'"
     )
     return response
@@ -105,18 +105,14 @@ def auth_form(mode, error=""):
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · Payments operations</title>
-<style>
-body {{color:#142e34;background:#edf3f3;font:16px system-ui,sans-serif;margin:1rem}}
-main {{background:white;max-width:25rem;margin:8vh auto;padding:1.5rem;border-radius:1rem}}
-label,input {{display:block}} input {{margin:.25rem 0 1rem;width:95%;padding:.5rem;font:inherit}}
-button {{background:#14665a;color:white;border:0;border-radius:.4rem;padding:.6rem 1rem;font:inherit}}
-[role=alert] {{color:#912f22}}
-</style><main><p>Payments operations · Simulation</p><h1>{title}</h1>
+<link rel="stylesheet" href="/static/app.css">
+<body class="auth-page"><main class="panel auth-box">
+{ledger.brand()}<h1>{title}</h1><p class="mode">Test mode</p>
 {f'<p role="alert">{escape(error)}</p>' if error else ''}
-<form method="post"><input type="hidden" name="token" value="{csrf_token()}">
+<form class="form" method="post"><input type="hidden" name="token" value="{csrf_token()}">
 <label>Email <input name="email" type="email" required autocomplete="username" maxlength="254"></label>
 <label>Password <input name="password" type="password" required autocomplete="{autocomplete}" maxlength="128"></label>
-<button>{title}</button></form><p>{other}</p></main></html>"""
+<button>{title}</button></form><p class="auth-link">{other}</p></main></body></html>"""
 
 
 @app.route("/register", methods=["GET", "POST"])
@@ -199,6 +195,9 @@ def workspace():
         return redirect("/login", code=303)
     if request.method == "POST":
         verify_form()
+    view = request.args.get("view", "overview")
+    if view not in ledger.VIEWS:
+        abort(404)
     error = ""
     with closing(ledger.connect(DATA / f"{user_id}.sqlite3")) as db:
         if not db.execute("PRAGMA user_version").fetchone()[0]:
@@ -207,24 +206,27 @@ def workspace():
                 db.execute("PRAGMA user_version = 1")
         db.execute("ATTACH DATABASE ? AS accounts", (str(USERS),))
         if request.method == "POST":
+            action = request.form.get("action")
             try:
                 with db:
                     # Lock both databases before checking the shared available balance.
                     db.execute("BEGIN IMMEDIATE")
                     adjustment = peer_balance(peer_transfers(db, user_id), user_id)
-                    if request.form.get("action") == "send":
+                    if action == "send":
                         send_test_funds(db, user_id, request.form, adjustment)
                     else:
                         ledger.mutate(db, request.form, adjustment)
             except ValueError as exc:
                 error = str(exc)
+                view = {"send": "send", "create": "payments"}.get(action, "activity")
             else:
-                return redirect("/", code=303)
+                destination = "send" if action == "send" else "activity"
+                return redirect(f"/?view={destination}", code=303)
         with db:
             db.execute("BEGIN")
             peers = peer_transfers(db, user_id)
             rows = db.execute("SELECT * FROM transfers ORDER BY rowid DESC").fetchall()
             events = db.execute("SELECT * FROM events ORDER BY seq DESC").fetchall()
     return ledger.dashboard(
-        rows, events, peers, peer_balance(peers, user_id), user_id, error, csrf_token()
+        rows, events, peers, peer_balance(peers, user_id), user_id, error, csrf_token(), view
     ), 400 if error else 200

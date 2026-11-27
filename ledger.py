@@ -126,7 +126,35 @@ def fields(transfer_id, token):
             f'<input type="hidden" name="id" value="{transfer_id}">')
 
 
-def dashboard(rows, events, peer_rows, peer_balance, user_id, error, token):
+ICONS = {
+    "wallet": '<path d="M20 8V6a2 2 0 0 0-2-2H6a3 3 0 0 0 0 6h14a1 1 0 0 1 1 1v7a2 2 0 0 1-2 2H6a3 3 0 0 1-3-3V7"/><path d="M21 13h-4a2 2 0 0 0 0 4h4"/>',
+    "overview": '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+    "send": '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+    "bank": '<path d="m3 9 9-5 9 5H3Zm0 11h18M6 10v7m6-7v7m6-7v7"/>',
+    "activity": '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+    "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    "lock": '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+    "exit": '<path d="M10 17l5-5-5-5m5 5H3m13-8h4v16h-4"/>',
+}
+VIEWS = {
+    "overview": ("Overview", "overview"),
+    "send": ("Send money", "send"),
+    "payments": ("ACH & cards", "bank"),
+    "activity": ("Activity", "activity"),
+}
+
+
+def icon(name):
+    return ('<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+            'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" '
+            f'aria-hidden="true" focusable="false">{ICONS[name]}</svg>')
+
+
+def brand():
+    return f'<div class="brand"><span class="brand-mark">{icon("wallet")}</span>Payments Operations</div>'
+
+
+def dashboard(rows, events, peer_rows, peer_balance, user_id, error, token, view):
     available, incoming, reserved = balances(rows)
     available += peer_balance
     peer_history = []
@@ -136,7 +164,7 @@ def dashboard(rows, events, peer_rows, peer_balance, user_id, error, token):
         sign = "−" if sent else "+"
         peer_history.append(f'<li>{direction} {sign}{money(row["cents"])} · '
                             f'{row["created"]} UTC · {row["id"][:12]}</li>')
-    peers = f'<ul>{"".join(peer_history)}</ul>' if peer_history else '<p>No transfers yet.</p>'
+    peers = f'<ul class="entries">{"".join(peer_history)}</ul>' if peer_history else '<p>No transfers yet.</p>'
     options = "".join(f'<option value="{rail}">{name}</option>' for rail, (name, _) in RAILS.items())
     activity = []
     for row in rows:
@@ -144,46 +172,31 @@ def dashboard(rows, events, peer_rows, peer_balance, user_id, error, token):
             "review": [("approve", "Approve"), ("reject", "Reject")],
             "pending": [("settle", "Simulate settlement"), ("fail", "Simulate failure")],
         }.get(row["status"], [])
-        buttons = "".join(f'<button name="action" value="{action}">{label}</button>'
+        buttons = "".join(f'<button class="{"secondary" if action in {"reject", "fail"} else ""}" name="action" value="{action}">{label}</button>'
                           for action, label in actions)
-        controls = f'<form method="post">{fields(row["id"], token)}{buttons}</form>' if buttons else ""
+        controls = f'<form class="row-actions" method="post">{fields(row["id"], token)}{buttons}</form>' if buttons else ""
         account = f'<small>Test account ending {escape(row["account_last4"])}</small>' if row["account_last4"] else ""
         activity.append(f'<tr><td>{RAILS[row["rail"]][0]}<small>{row["id"][:12]}</small>{account}</td>'
-                        f'<td>{money(row["cents"])}</td><td>{row["status"].title()}</td>'
+                        f'<td>{money(row["cents"])}</td><td><span class="status {row["status"]}">{row["status"].title()}</span></td>'
                         f'<td>{controls}</td></tr>')
     history = "".join(f'<li>{event["created"]} UTC · {event["transfer"][:12]} · '
                       f'{event["status"].title()}</li>' for event in events)
     alert = f'<p role="alert">{escape(error)}</p>' if error else ""
-    return f"""<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Payments operations sandbox</title>
-<style>
-* {{ box-sizing:border-box }} body {{ margin:0;background:#edf3f3;color:#142e34;
-font:16px system-ui,sans-serif }} header {{ background:#123239;color:white;padding:2rem max(5vw,1rem) }}
-header p {{ color:#c0e3de }} h1,h2,p {{ margin:0 0 .65rem }} main {{ max-width:72rem;margin:auto;padding:1.5rem }}
-section,article {{ background:white;border:1px solid #cddcde;border-radius:1rem;padding:1.25rem;margin-bottom:1rem }}
-.balances {{ display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr)) }}
-strong {{ display:block;font-size:2rem;margin-top:.25rem }} label {{ display:block;margin:.65rem 0 }}
-input,select,button {{ font:inherit;padding:.45rem .65rem;border:1px solid #708d92;border-radius:.45rem }}
-button {{ background:#14665a;color:white;cursor:pointer;margin:.15rem .3rem .15rem 0 }}
-table {{ border-collapse:collapse;width:100%;min-width:34rem }} th,td {{ text-align:left;padding:.75rem;border-bottom:1px solid #d8e4e5 }}
-small {{ display:block;color:#476168 }} .scroll {{ overflow-x:auto }} [role=alert] {{ color:#912f22;font-weight:700 }}
-fieldset {{ border:1px solid #cddcde;border-radius:.5rem;margin:.75rem 0 }}
-form:has(select[name=rail]):not(:has(option[value^=ach_]:checked)) fieldset {{ display:none }}
-</style>
-<header><p>USD · Simulation</p><h1>Payments operations</h1>
-<p>Test card and ACH funding, approvals, and payouts with simulated funds.</p></header>
-<main><form method="post" action="/logout"><input type="hidden" name="token" value="{escape(token)}"><button>Sign out</button></form>{alert}
-<div class="balances"><article>Available to send<strong>{money(available)}</strong></article>
-<article>Incoming pending<strong>{money(incoming)}</strong></article>
-<article>Reserved for payouts<strong>{money(reserved)}</strong></article></div>
-<section><h2>Send money</h2><p>Send available test funds to another registered user.</p>
-<form method="post">{fields(uuid4().hex, token)}
+    overview = f"""<section class="panel"><h2>Move money</h2>
+<p>Fund your balance, send to another user, or create a payout.</p>
+<div class="quick-actions">
+<a class="button" href="/?view=send">{icon("send")} Send money</a>
+<a class="button secondary" href="/?view=payments">{icon("bank")} New ACH or card transaction</a>
+<a class="button secondary" href="/?view=activity">{icon("activity")} View activity</a>
+</div></section>"""
+    send = f"""<section class="panel"><h2>To another user</h2><p>Send available test funds to another registered user.</p>
+<form class="form" method="post">{fields(uuid4().hex, token)}
 <label>Recipient email <input type="email" name="recipient" required maxlength="254"></label>
 <label>Amount (USD) <input name="amount" required inputmode="decimal" placeholder="0.00" maxlength="10"></label>
 <button name="action" value="send">Send test funds</button></form>
-<h3>Transfers between users</h3>{peers}</section>
-<section><h2>New transaction</h2><form method="post">{fields(uuid4().hex, token)}
+</section><section class="panel"><h2>Transfers between users</h2>{peers}</section>
+"""
+    payments = f"""<section class="panel"><h2>New transaction</h2><form class="form" method="post">{fields(uuid4().hex, token)}
 <label>Transaction type <select name="rail">{options}</select></label>
 <fieldset><legend>Manual ACH</legend>
 <p>Use test numbers only. Sample routing number 110000000 and account number 000123456789.</p>
@@ -191,10 +204,37 @@ form:has(select[name=rail]):not(:has(option[value^=ach_]:checked)) fieldset {{ d
 <label>Account number <input name="account" inputmode="numeric" maxlength="17" autocomplete="off"></label>
 </fieldset>
 <label>Amount (USD) <input name="amount" required inputmode="decimal" placeholder="0.00" maxlength="10"></label>
-<label><input type="checkbox" name="authorized" value="yes"> Confirm simulated customer authorization for incoming funds</label>
+<label class="checkbox"><input type="checkbox" name="authorized" value="yes"> Confirm simulated customer authorization for incoming funds</label>
 <button name="action" value="create">Submit for review</button></form></section>
-<section><h2>Transactions</h2><div class="scroll"><table><thead>
+"""
+    activity = f"""<section class="panel"><h2>Transactions</h2><div class="scroll"><table><thead>
 <tr><th>Type</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
 <tbody>{''.join(activity) or '<tr><td colspan="4">No transactions yet.</td></tr>'}</tbody></table></div></section>
-<section><h2>Activity log</h2>{f'<ol>{history}</ol>' if history else '<p>No activity yet.</p>'}</section>
-</main></html>"""
+<section class="panel"><h2>Activity log</h2>{f'<ol class="entries">{history}</ol>' if history else '<p>No activity yet.</p>'}</section>
+<section class="panel"><h2>Transfers between users</h2>{peers}</section>"""
+    title = VIEWS[view][0]
+    content = {"overview": overview, "send": send, "payments": payments, "activity": activity}[view]
+    links = []
+    for name, (label, glyph) in VIEWS.items():
+        current = ' aria-current="page"' if view == name else ""
+        href = "/" if name == "overview" else f"/?view={name}"
+        links.append(f'<a href="{href}"{current}>{icon(glyph)}{escape(label)}</a>')
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{escape(title)} · Payments Operations</title>
+<link rel="stylesheet" href="/static/app.css"></head>
+<body class="shell">
+<aside class="sidebar">{brand()}<nav aria-label="Main navigation">{''.join(links)}</nav>
+<form class="logout" method="post" action="/logout">
+<input type="hidden" name="token" value="{escape(token)}">
+<button class="sign-out">{icon("exit")} Sign out</button></form></aside>
+<main class="workspace">
+<header class="page-top"><h1>{escape(title)}</h1><span class="mode">Test mode</span></header>
+{alert}
+<div class="balances" aria-label="USD balances">
+<article class="balance primary"><span>{icon("wallet")} Available to send</span><strong>{money(available)}</strong></article>
+<article class="balance"><span>{icon("clock")} Incoming pending</span><strong>{money(incoming)}</strong></article>
+<article class="balance"><span>{icon("lock")} Reserved for payouts</span><strong>{money(reserved)}</strong></article>
+</div>{content}
+</main></body></html>"""
