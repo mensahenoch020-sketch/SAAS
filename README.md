@@ -22,6 +22,19 @@ eligible-card payouts. **Use sample details only. No real funds move.**
 5. Click **Create account** and use a password of at least 12 characters.
    You can then open your workspace from any browser using that account.
 
+## Check the Moov connection
+
+Create a key in the Moov **test account**. In the Railway service's
+**Variables** settings add `MOOV_PUBLIC_KEY` and `MOOV_SECRET_KEY` using the
+two values Moov issued. Keep `DATA_DIR` and the volume configured. Deploy
+the changes, sign in and open **Settings → Moov connection**.
+
+The app uses a read-only Moov account-list request and shows whether the
+credentials were accepted. It does not read or display account records, nor
+does it submit a transfer. The check runs on the first Settings visit per
+worker and its result stays cached until redeploy. The credential check does
+not determine the account's mode, so use only keys from Moov's test account.
+
 ## Try manual ACH
 
 1. Open **Add money** and choose **ACH debit funding**. Enter routing number

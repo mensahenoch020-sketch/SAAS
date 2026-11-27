@@ -15,6 +15,7 @@ from flask import Flask, Response, abort, redirect, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import ledger
+import moov
 
 DATA = Path(os.environ["DATA_DIR"])
 DATA.mkdir(parents=True, exist_ok=True)
@@ -298,5 +299,6 @@ def workspace():
         return transaction_export(rows, peers, user_id)
     return ledger.dashboard(
         rows, events, peers, peer_balance(peers, user_id), user, error, csrf_token(), view,
-        request.args.get("saved") == "1"
+        request.args.get("saved") == "1",
+        moov.connection_status() if view == "settings" else ""
     ), 400 if error else 200
