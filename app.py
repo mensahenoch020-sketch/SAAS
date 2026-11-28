@@ -298,7 +298,7 @@ def advance_sila_customer(user_id, action):
         try:
             sila.register_test_customer(token, handle)
         except sila.SilaError as exc:
-            if exc.status in {400, 401, 403, 422, 429}:
+            if exc.before_registration or exc.status in {400, 401, 403, 422, 429}:
                 with closing(ledger.connect(USERS)) as db, db:
                     db.execute("DELETE FROM sila_test_customers WHERE user_id = ? AND state = ?",
                                (user_id, prior))

@@ -19,9 +19,10 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class SilaError(ValueError):
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, *, before_registration=False):
         super().__init__(message)
         self.status = status
+        self.before_registration = before_registration
 
 
 REGISTRATION_FIELDS = {
@@ -47,9 +48,10 @@ def registration_error_details(exc):
     try:
         data = json.loads(exc.read(16384))
     except (ValueError, OSError, TimeoutError):
-        return ""
-    if not isinstance(data, dict):
-        return ""
+        data = None
+    structured = isinstance(data, dict)
+    if not structured:
+        data = {}
     found = set()
     messages = []
 
@@ -78,16 +80,23 @@ def registration_error_details(exc):
                 messages.append(details)
 
     collect(data.get("validation_details"))
-    messages.extend(data[key] for key in ("message", "error", "detail") if isinstance(data.get(key), str))
+    for key in ("message", "error", "detail", "errors"):
+        collect(data.get(key))
     details = f" Validation fields: {', '.join(sorted(found))}." if found else ""
     for pattern, explanation in REGISTRATION_REASONS:
         if any(re.search(pattern, message, re.IGNORECASE) for message in messages):
             details += f" {explanation}"
             break
-    reference = data.get("sila_reference_id")
-    if isinstance(reference, str) and re.fullmatch(r"req_[a-zA-Z0-9]{1,64}", reference):
-        details += f" Sila reference: {reference}."
-    return details
+    for reference in (data.get("sila_reference_id"), (exc.headers or {}).get("x-request-id")):
+        if isinstance(reference, str) and re.fullmatch(
+            r"req_[a-zA-Z0-9_-]{1,64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}",
+            reference,
+        ):
+            details += f" Provider reference: {reference}."
+            break
+    if not structured:
+        return " No structured error details were available." + details
+    return details or " The provider did not return a recognized validation reason."
 
 
 def post(path, authorization, header_fields=None, **body):
@@ -114,9 +123,16 @@ def post(path, authorization, header_fields=None, **body):
         raise SilaError(f"Sila Sandbox returned HTTP {status} for {path}.{details}", status) from None
     except (URLError, TimeoutError, ValueError):
         raise SilaError(f"Could not verify the Sila Sandbox response for {path}.") from None
-    if not isinstance(payload, dict) or payload.get("success") is not True:
-        raise SilaError(f"Sila Sandbox did not confirm {path}.")
-    return payload
+    if isinstance(payload, dict) and payload.get("success") is True:
+        return payload
+    if (
+        path == "check_handle" and isinstance(payload, dict)
+        and payload.get("success") is False and payload.get("status") == "FAILURE"
+        and isinstance(payload.get("message"), str)
+        and re.search(r"\b(?:is (?:already )?taken|already in use)\b", payload["message"], re.IGNORECASE)
+    ):
+        return payload
+    raise SilaError(f"Sila Sandbox did not confirm {path}.")
 
 
 def access_token():
@@ -148,6 +164,27 @@ def flow_uuid():
 
 
 def register_test_customer(token, handle):
+    authorization = f"Bearer {token}"
+    customer_header = {"user_handle": handle}
+    test_email = f"{handle}@example.com"
+    try:
+        availability = post("check_handle", authorization, customer_header, message="header_msg")
+        if availability["success"] is False:
+            customer = post("get_entity", authorization, customer_header, message="header_msg")
+    except SilaError as exc:
+        raise SilaError(
+            f"Registration was not submitted. {exc}", exc.status, before_registration=True
+        ) from None
+    if availability["success"] is False:
+        emails = customer.get("emails")
+        if (
+            customer.get("user_handle") == handle
+            and customer.get("entity_type") == "individual"
+            and isinstance(emails, list)
+            and any(isinstance(entry, dict) and entry.get("email") == test_email for entry in emails)
+        ):
+            return
+        raise SilaError("Sila Sandbox already uses this handle for a different record.", before_registration=True)
     # Sila requires separate test identities. Generate a stable, valid-format value
     # from the test handle so a retry reuses the same synthetic identity.
     digits = sha256(f"relay-sila-test:{handle}".encode()).digest()
@@ -157,13 +194,13 @@ def register_test_customer(token, handle):
     group = 1 + int.from_bytes(digits[4:8]) % 99
     serial = 1 + int.from_bytes(digits[8:12]) % 9999
     test_identity = f"{area:03d}{group:02d}{serial:04d}"
-    return post("register", f"Bearer {token}", {"user_handle": handle},
-                address={"street_address_1": "123 Main Street", "city": "Portland",
-                         "state": "OR", "country": "US", "postal_code": "97204"},
-                identity={"identity_alias": "SSN", "identity_value": test_identity},
-                contact={"phone": "503-555-0100", "email": f"{handle}@example.com"},
-                entity={"first_name": "IND", "last_name": "CVI 10",
-                        "birthdate": "1990-01-01", "type": "individual"})
+    post("register", authorization, customer_header,
+         address={"street_address_1": "920 SW 6th Ave", "city": "Portland",
+                  "state": "OR", "country": "US", "postal_code": "97204"},
+         identity={"identity_alias": "SSN", "identity_value": test_identity},
+         contact={"phone": "503-555-0100", "email": test_email},
+         entity={"first_name": "IND", "last_name": "CVI 10",
+                 "birthdate": "1990-01-01", "type": "individual"})
 
 
 def start_verification(token, handle, flow):
