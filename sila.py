@@ -43,6 +43,31 @@ REGISTRATION_REASONS = (
      "Sila reported that this operation may be restricted for the sandbox app."),
 )
 
+# Show useful wording from otherwise unknown API errors without reflecting
+# arbitrary values, identifiers, or response bodies into the settings page.
+DIAGNOSTIC_WORDS = REGISTRATION_FIELDS | set("""
+    a account active address alias allowed already an and application approved are available
+    banking be begin cannot check city code configuration configured contact could country
+    create created customer denied digit digits disabled does duplicate either enabled
+    enrolled entity exists expected failed field fields for format found have has id
+    identity in inactive individual invalid is it kyc length match missing must name
+    no not of on only phone postal priority processing provided register registered
+    registration rejected request required requires sandbox security social ssn state
+    street submitted supported test the this to type unable unique unsupported us use
+    user valid validate validation value verification was with zip
+""".split())
+
+
+def masked_diagnostic(message):
+    tokens = []
+    for token in message.split()[:45]:
+        word = token.strip(".,:;!?").lower()
+        if word in DIAGNOSTIC_WORDS:
+            tokens.append(token)
+        elif not tokens or tokens[-1] != "[redacted]":
+            tokens.append("[redacted]")
+    return " ".join(tokens) if any(token != "[redacted]" for token in tokens) else ""
+
 
 def registration_error_details(exc):
     try:
@@ -80,14 +105,21 @@ def registration_error_details(exc):
                 messages.append(details)
 
     collect(data.get("validation_details"))
-    for key in ("message", "error", "detail", "errors"):
+    for key in ("message", "error", "detail", "errors", "error_message", "description", "reason"):
         collect(data.get(key))
     details = f" Validation fields: {', '.join(sorted(found))}." if found else ""
     for pattern, explanation in REGISTRATION_REASONS:
         if any(re.search(pattern, message, re.IGNORECASE) for message in messages):
             details += f" {explanation}"
             break
-    for reference in (data.get("sila_reference_id"), (exc.headers or {}).get("x-request-id")):
+    else:
+        for message in messages:
+            excerpt = masked_diagnostic(message)
+            if excerpt:
+                details += f" Provider detail (masked): {excerpt}"
+                break
+    headers = exc.headers or {}
+    for reference in (data.get("sila_reference_id"), headers.get("x-sila-reference-id"), headers.get("x-request-id")):
         if isinstance(reference, str) and re.fullmatch(
             r"req_[a-zA-Z0-9_-]{1,64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}",
             reference,
@@ -193,14 +225,14 @@ def register_test_customer(token, handle):
         area += 1
     group = 1 + int.from_bytes(digits[4:8]) % 99
     serial = 1 + int.from_bytes(digits[8:12]) % 9999
-    test_identity = f"{area:03d}{group:02d}{serial:04d}"
+    test_identity = f"{area:03d}-{group:02d}-{serial:04d}"
     post("register", authorization, customer_header,
-         address={"street_address_1": "920 SW 6th Ave", "city": "Portland",
+         address={"address_alias": "Home", "street_address_1": "920 SW 6th Ave", "city": "Portland",
                   "state": "OR", "country": "US", "postal_code": "97204"},
          identity={"identity_alias": "SSN", "identity_value": test_identity},
          contact={"phone": "503-555-0100", "email": test_email},
-         entity={"first_name": "IND", "last_name": "CVI 10",
-                 "birthdate": "1990-01-01", "type": "individual"})
+         entity={"entity_name": "Relay Example", "first_name": "Relay", "last_name": "Example",
+                 "birthdate": "1990-01-31"})
 
 
 def start_verification(token, handle, flow):
