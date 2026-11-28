@@ -268,11 +268,11 @@ def sila_customer(user_id):
 def advance_sila_customer(user_id, action):
     flow = sila.flow_uuid()
     token = sila.access_token()
-    handle = f"relay-{user_id}"
     with closing(ledger.connect(USERS)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         customer = db.execute("SELECT * FROM sila_test_customers WHERE user_id = ?", (user_id,)).fetchone()
         state = customer["state"] if customer else "new"
+        handle = customer["handle"] if customer else f"relay{user_id[:20]}"
         if action == "sila_check":
             if state not in {"verification_submitting", "verification_requested", "pending", "documents_required", "review"}:
                 raise ValueError("Start sandbox verification before checking its status.")

@@ -3,6 +3,7 @@ from base64 import b64encode
 from functools import lru_cache
 import json
 import os
+import re
 from time import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -22,6 +23,52 @@ class SilaError(ValueError):
         self.status = status
 
 
+REGISTRATION_FIELDS = {
+    "user_handle", "app_handle", "reference", "created", "first_name", "last_name",
+    "entity_name", "birthdate", "type", "identity_alias", "identity_value",
+    "street_address_1", "city", "state", "postal_code", "country", "phone", "email",
+    "header", "identity", "address", "entity", "contact",
+}
+
+
+def registration_error_details(exc):
+    try:
+        data = json.loads(exc.read(16384))
+    except (ValueError, OSError, TimeoutError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    found = set()
+
+    def collect(details):
+        if isinstance(details, dict):
+            for key, value in details.items():
+                field = key.rsplit(".", 1)[-1]
+                if field in REGISTRATION_FIELDS:
+                    found.add(field)
+                if key in {"field", "path", "loc"} and isinstance(value, str):
+                    field = value.rsplit(".", 1)[-1]
+                    if field in REGISTRATION_FIELDS:
+                        found.add(field)
+                if isinstance(value, (dict, list)):
+                    collect(value)
+        elif isinstance(details, list):
+            for item in details:
+                if isinstance(item, str):
+                    field = item.rsplit(".", 1)[-1]
+                    if field in REGISTRATION_FIELDS:
+                        found.add(field)
+                else:
+                    collect(item)
+
+    collect(data.get("validation_details"))
+    details = f" Validation fields: {', '.join(sorted(found))}." if found else ""
+    reference = data.get("sila_reference_id")
+    if isinstance(reference, str) and re.fullmatch(r"req_[a-zA-Z0-9]{1,64}", reference):
+        details += f" Sila reference: {reference}."
+    return details
+
+
 def post(path, authorization, header_fields=None, **body):
     header = {
         "created": int(time()),
@@ -37,9 +84,10 @@ def post(path, authorization, header_fields=None, **body):
         with build_opener(NoRedirect()).open(request, timeout=5) as response:
             payload = json.loads(response.read(65536))
     except HTTPError as exc:
-        status = exc.code
-        exc.close()
-        raise SilaError(f"Sila Sandbox returned HTTP {status} for {path}.", status) from None
+        with exc:
+            status = exc.code
+            details = registration_error_details(exc) if path == "register" and status == 400 else ""
+        raise SilaError(f"Sila Sandbox returned HTTP {status} for {path}.{details}", status) from None
     except (URLError, TimeoutError, ValueError):
         raise SilaError(f"Could not verify the Sila Sandbox response for {path}.") from None
     if not isinstance(payload, dict) or payload.get("success") is not True:
@@ -77,7 +125,7 @@ def flow_uuid():
 
 def register_test_customer(token, handle):
     # This fixture deliberately uses a reserved phone and unassignable SSN prefix.
-    test_ssn = f"000{int(UUID(hex=handle[6:])) % 1000000:06d}"
+    test_ssn = f"000{int(handle[5:], 16) % 1000000:06d}"
     return post("register", f"Bearer {token}", {"user_handle": handle},
                 address={"street_address_1": "123 Main Street", "city": "Portland",
                          "state": "OR", "country": "US", "postal_code": "97204"},
