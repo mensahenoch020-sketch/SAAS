@@ -22,18 +22,17 @@ eligible-card payouts. **Use sample details only. No real funds move.**
 5. Click **Create account** and use a password of at least 12 characters.
    You can then open your workspace from any browser using that account.
 
-## Check the Moov connection
+## Check the Sila Sandbox connection
 
-Create a key in the Moov **test account**. In the Railway service's
-**Variables** settings add `MOOV_PUBLIC_KEY` and `MOOV_SECRET_KEY` using the
-two values Moov issued. Keep `DATA_DIR` and the volume configured. Deploy
-the changes, sign in and open **Settings → Moov connection**.
+Create an app in the Sila Console with **Sandbox** selected. In Railway's
+service **Variables**, set `SILA_CLIENT_ID`, `SILA_CLIENT_SECRET`, and
+`SILA_APP_HANDLE` to the three matching values from the Sila sandbox app.
+Keep `DATA_DIR` and its volume configured. Deploy the changes, sign in, then
+open **Settings → Sila Sandbox connection**.
 
-The app uses a read-only Moov account-list request and shows whether the
-credentials were accepted. It does not read or display account records, nor
-does it submit a transfer. The check runs on the first Settings visit per
-worker and its result stays cached until redeploy. The credential check does
-not determine the account's mode, so use only keys from Moov's test account.
+The server requests a test token from Sila's sandbox endpoint and discards
+the token after the check. The status is cached per worker until redeploy.
+This check does not submit a transfer. Existing Moov variables can be removed.
 
 ## Try manual ACH
 
