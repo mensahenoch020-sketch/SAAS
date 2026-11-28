@@ -34,6 +34,17 @@ The server requests a test token from Sila's sandbox endpoint and discards
 the token after the check. The status is cached per worker until redeploy.
 This check does not submit a transfer. Existing Moov variables can be removed.
 
+### Start identity verification in Sandbox
+
+In Sila Console, create and approve a **Priority KYC** sandbox flow. In Railway
+set `SILA_KYC_FLOW_UUID` to that flow's UUID and `SILA_TEST_OPERATOR_EMAIL` to
+the email of the Relay Wallet account authorized to run test onboarding. Deploy
+and sign in as that user. Under **Settings → Sila Sandbox connection**, click
+**Register test customer**, then **Start sandbox verification**. The app
+supplies a synthetic fixture to Sila. You can manually check verification
+status after a few minutes. This step uses Sila Sandbox only and does not link
+a bank account, initiate an ACH transfer, or change your simulated balances.
+
 ## Try manual ACH
 
 1. Open **Add money** and choose **ACH debit funding**. Enter routing number

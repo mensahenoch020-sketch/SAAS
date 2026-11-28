@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+from time import time
 from uuid import uuid4
 
 from flask import Flask, Response, abort, redirect, request, session
@@ -48,6 +49,17 @@ with closing(ledger.connect(USERS)) as db, db:
         if column not in columns:
             db.execute(f"ALTER TABLE users ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
 
+
+with closing(ledger.connect(USERS)) as db:
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS sila_test_customers (
+            user_id TEXT PRIMARY KEY REFERENCES users(id),
+            handle TEXT NOT NULL UNIQUE,
+            state TEXT NOT NULL,
+            flow TEXT NOT NULL,
+            last_checked INTEGER NOT NULL DEFAULT 0
+        )
+    """)
 
 
 def load_secret():
@@ -244,6 +256,68 @@ def transaction_export(rows, peers, user_id):
                     headers={"Content-Disposition": 'attachment; filename="relay-wallet-test-activity.csv"'})
 
 
+def sila_operator(user):
+    return user["email"] == os.getenv("SILA_TEST_OPERATOR_EMAIL", "").strip().lower()
+
+
+def sila_customer(user_id):
+    with closing(ledger.connect(USERS)) as db:
+        return db.execute("SELECT * FROM sila_test_customers WHERE user_id = ?", (user_id,)).fetchone()
+
+
+def advance_sila_customer(user_id, action):
+    flow = sila.flow_uuid()
+    token = sila.access_token()
+    handle = f"relay-{user_id}"
+    with closing(ledger.connect(USERS)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        customer = db.execute("SELECT * FROM sila_test_customers WHERE user_id = ?", (user_id,)).fetchone()
+        state = customer["state"] if customer else "new"
+        if action == "sila_check":
+            if state not in {"verification_submitting", "verification_requested", "pending", "documents_required", "review"}:
+                raise ValueError("Start sandbox verification before checking its status.")
+            if time() - customer["last_checked"] < 60:
+                raise ValueError("Wait at least 60 seconds before checking again.")
+            db.execute("UPDATE sila_test_customers SET last_checked = ? WHERE user_id = ?",
+                       (int(time()), user_id))
+        elif state == "new":
+            db.execute("INSERT INTO sila_test_customers (user_id, handle, state, flow) VALUES (?, ?, ?, ?)",
+                       (user_id, handle, "registration_submitting", flow))
+        elif state == "registered":
+            db.execute("UPDATE sila_test_customers SET state = ?, flow = ? WHERE user_id = ?",
+                       ("verification_submitting", flow, user_id))
+        else:
+            raise ValueError("This test customer's onboarding has already started.")
+    if action == "sila_check":
+        status = sila.verification_status(token, handle, customer["flow"])
+        if status not in {"passed", "pending", "review", "failed", "documents_required"}:
+            raise ValueError("Sila has not returned a matching verification status yet.")
+        prior, next_state = state, status
+    elif state == "new":
+        prior, next_state = "registration_submitting", "registered"
+        try:
+            sila.register_test_customer(token, handle)
+        except sila.SilaError as exc:
+            if exc.status in {400, 401, 403, 422, 429}:
+                with closing(ledger.connect(USERS)) as db, db:
+                    db.execute("DELETE FROM sila_test_customers WHERE user_id = ? AND state = ?",
+                               (user_id, prior))
+            raise
+    else:
+        prior, next_state = "verification_submitting", "verification_requested"
+        try:
+            sila.start_verification(token, handle, flow)
+        except sila.SilaError as exc:
+            if exc.status in {400, 401, 404, 422, 429}:
+                with closing(ledger.connect(USERS)) as db, db:
+                    db.execute("UPDATE sila_test_customers SET state = 'registered' WHERE user_id = ? AND state = ?",
+                               (user_id, prior))
+            raise
+    with closing(ledger.connect(USERS)) as db, db:
+        db.execute("UPDATE sila_test_customers SET state = ? WHERE user_id = ? AND state = ?",
+                   (next_state, user_id, prior))
+
+
 @app.route("/", methods=["GET", "POST"])
 def workspace():
     user_id = session.get("user_id", "")
@@ -263,6 +337,14 @@ def workspace():
     if request.method == "POST" and request.form.get("action") in {"privacy", "password"}:
         try:
             return update_settings(user, request.form)
+        except ValueError as exc:
+            view, error = "settings", str(exc)
+    elif request.method == "POST" and request.form.get("action") in {"sila_advance", "sila_check"}:
+        if not sila_operator(user):
+            abort(403)
+        try:
+            advance_sila_customer(user_id, request.form["action"])
+            return redirect("/?view=settings", code=303)
         except ValueError as exc:
             view, error = "settings", str(exc)
     elif request.method == "POST" and view == "export":
@@ -300,5 +382,7 @@ def workspace():
     return ledger.dashboard(
         rows, events, peers, peer_balance(peers, user_id), user, error, csrf_token(), view,
         request.args.get("saved") == "1",
-        sila.connection_status() if view == "settings" else ""
+        sila.connection_status() if view == "settings" else "",
+        sila_customer(user_id) if view == "settings" and sila_operator(user) else None,
+        sila_operator(user)
     ), 400 if error else 200
