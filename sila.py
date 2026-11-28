@@ -29,8 +29,45 @@ REGISTRATION_FIELDS = {
     "user_handle", "app_handle", "reference", "created", "first_name", "last_name",
     "entity_name", "birthdate", "type", "identity_alias", "identity_value",
     "street_address_1", "city", "state", "postal_code", "country", "phone", "email",
-    "header", "identity", "address", "entity", "contact",
+    "header", "identity", "address", "entity", "contact", "address_alias", "contact_alias",
+    "crypto_address", "id_document", "version",
 }
+
+FIELD_ALIASES = {field.replace("_", ""): field for field in REGISTRATION_FIELDS}
+FIELD_ALIASES.update({
+    "addressline1": "street_address_1",
+    "applicationhandle": "app_handle",
+    "dateofbirth": "birthdate",
+    "dob": "birthdate",
+    "emailaddress": "email",
+    "phonenumber": "phone",
+    "socialsecuritynumber": "identity_value",
+    "ssn": "identity_value",
+    "username": "user_handle",
+    "zip": "postal_code",
+    "zipcode": "postal_code",
+})
+FIELD_WRAPPERS = "\"'`()[]{}<>.,:;!?"
+
+
+def registration_field(path):
+    parts = re.split(r"[./\[\]]+", path.strip(FIELD_WRAPPERS))
+    return FIELD_ALIASES.get(parts[-1].strip(FIELD_WRAPPERS).lower().replace("_", ""))
+
+
+def registration_echoes(header, body):
+    echoes = {}
+    for record in (header, *(body.get(section, {}) for section in ("address", "identity", "contact", "entity"))):
+        for key, value in record.items():
+            if key not in REGISTRATION_FIELDS or not isinstance(value, str) or len(value) < 4:
+                continue
+            echoes[value.casefold()] = key
+            if key in {"identity_value", "phone"}:
+                echoes[re.sub(r"\D", "", value)] = key
+            elif key == "email" and "@" in value:
+                echoes[value.rsplit("@", 1)[1].casefold()] = "email"
+    return echoes
+
 
 REGISTRATION_REASONS = (
     (r"\b(?:ssn|social security number|identity)\b.{0,120}\b(?:already|duplicate|unique)\b|"
@@ -58,18 +95,27 @@ DIAGNOSTIC_WORDS = REGISTRATION_FIELDS | set("""
 """.split())
 
 
-def masked_diagnostic(message):
+def masked_diagnostic(message, echoes):
+    # Translate echoed test values into their field names before masking.
+    # Long, multi-word values must be matched before their individual words.
+    for value in sorted(echoes, key=len, reverse=True):
+        message = re.sub(r"(?<![\w@-])" + re.escape(value) + r"(?![\w@-])",
+                         echoes[value], message, flags=re.IGNORECASE)
     tokens = []
     for token in message.split()[:45]:
         word = token.strip(".,:;!?").lower()
-        if word in DIAGNOSTIC_WORDS:
+        field = registration_field(token)
+        if field:
+            punctuation = token[-1] if token[-1] in ".,:;!?" else ""
+            tokens.append(field + punctuation)
+        elif word in DIAGNOSTIC_WORDS:
             tokens.append(token)
         elif not tokens or tokens[-1] != "[redacted]":
             tokens.append("[redacted]")
     return " ".join(tokens) if any(token != "[redacted]" for token in tokens) else ""
 
 
-def registration_error_details(exc):
+def registration_error_details(exc, echoes):
     try:
         data = json.loads(exc.read(16384))
     except (ValueError, OSError, TimeoutError):
@@ -83,12 +129,12 @@ def registration_error_details(exc):
     def collect(details):
         if isinstance(details, dict):
             for key, value in details.items():
-                field = key.rsplit(".", 1)[-1]
-                if field in REGISTRATION_FIELDS:
+                field = registration_field(key)
+                if field:
                     found.add(field)
                 if key in {"field", "path", "loc"} and isinstance(value, str):
-                    field = value.rsplit(".", 1)[-1]
-                    if field in REGISTRATION_FIELDS:
+                    field = registration_field(value)
+                    if field:
                         found.add(field)
                 if isinstance(value, (dict, list)):
                     collect(value)
@@ -98,8 +144,8 @@ def registration_error_details(exc):
             for item in details:
                 collect(item)
         elif isinstance(details, str):
-            field = details.rsplit(".", 1)[-1]
-            if field in REGISTRATION_FIELDS:
+            field = registration_field(details)
+            if field:
                 found.add(field)
             else:
                 messages.append(details)
@@ -114,7 +160,7 @@ def registration_error_details(exc):
             break
     else:
         for message in messages:
-            excerpt = masked_diagnostic(message)
+            excerpt = masked_diagnostic(message, echoes)
             if excerpt:
                 details += f" Provider detail (masked): {excerpt}"
                 break
@@ -150,7 +196,7 @@ def post(path, authorization, header_fields=None, **body):
             status = exc.code
             details = ""
             if path == "register" and status == 400:
-                details = registration_error_details(exc)
+                details = registration_error_details(exc, registration_echoes(header, body))
                 details += f" Relay request reference: {header['reference']}."
         raise SilaError(f"Sila Sandbox returned HTTP {status} for {path}.{details}", status) from None
     except (URLError, TimeoutError, ValueError):
