@@ -1,6 +1,7 @@
 """Sila API calls pinned to the sandbox environment."""
 from base64 import b64encode
 from functools import lru_cache
+from hashlib import sha256
 import json
 import os
 import re
@@ -30,6 +31,17 @@ REGISTRATION_FIELDS = {
     "header", "identity", "address", "entity", "contact",
 }
 
+REGISTRATION_REASONS = (
+    (r"\b(?:ssn|social security number|identity)\b.{0,120}\b(?:already|duplicate|unique)\b|"
+     r"\bduplicate\b.{0,120}\b(?:ssn|identity)\b", "Sila reported a duplicate test identity."),
+    (r"\b(?:user[_ ]?handle|handle)\b.{0,120}\b(?:already|taken|in use)\b",
+     "Sila reported that the test customer handle is already in use."),
+    (r"\b(?:ssn|social security number|identity)\b.{0,120}\b(?:invalid|pattern|format|regex)\b|"
+     r"\binvalid\b.{0,120}\b(?:ssn|identity)\b", "Sila rejected the test identity format."),
+    (r"\b(?:not enabled|not allowed|not configured|not authorized|not permitted)\b",
+     "Sila reported that this operation may be restricted for the sandbox app."),
+)
+
 
 def registration_error_details(exc):
     try:
@@ -39,6 +51,7 @@ def registration_error_details(exc):
     if not isinstance(data, dict):
         return ""
     found = set()
+    messages = []
 
     def collect(details):
         if isinstance(details, dict):
@@ -52,17 +65,25 @@ def registration_error_details(exc):
                         found.add(field)
                 if isinstance(value, (dict, list)):
                     collect(value)
+                elif isinstance(value, str) and key not in {"field", "path", "loc"}:
+                    messages.append(value)
         elif isinstance(details, list):
             for item in details:
-                if isinstance(item, str):
-                    field = item.rsplit(".", 1)[-1]
-                    if field in REGISTRATION_FIELDS:
-                        found.add(field)
-                else:
-                    collect(item)
+                collect(item)
+        elif isinstance(details, str):
+            field = details.rsplit(".", 1)[-1]
+            if field in REGISTRATION_FIELDS:
+                found.add(field)
+            else:
+                messages.append(details)
 
     collect(data.get("validation_details"))
+    messages.extend(data[key] for key in ("message", "error", "detail") if isinstance(data.get(key), str))
     details = f" Validation fields: {', '.join(sorted(found))}." if found else ""
+    for pattern, explanation in REGISTRATION_REASONS:
+        if any(re.search(pattern, message, re.IGNORECASE) for message in messages):
+            details += f" {explanation}"
+            break
     reference = data.get("sila_reference_id")
     if isinstance(reference, str) and re.fullmatch(r"req_[a-zA-Z0-9]{1,64}", reference):
         details += f" Sila reference: {reference}."
@@ -86,7 +107,10 @@ def post(path, authorization, header_fields=None, **body):
     except HTTPError as exc:
         with exc:
             status = exc.code
-            details = registration_error_details(exc) if path == "register" and status == 400 else ""
+            details = ""
+            if path == "register" and status == 400:
+                details = registration_error_details(exc)
+                details += f" Relay request reference: {header['reference']}."
         raise SilaError(f"Sila Sandbox returned HTTP {status} for {path}.{details}", status) from None
     except (URLError, TimeoutError, ValueError):
         raise SilaError(f"Could not verify the Sila Sandbox response for {path}.") from None
@@ -124,11 +148,19 @@ def flow_uuid():
 
 
 def register_test_customer(token, handle):
-    # Use Sila’s published individual registration example for the sandbox operator fixture.
+    # Sila requires separate test identities. Generate a stable, valid-format value
+    # from the test handle so a retry reuses the same synthetic identity.
+    digits = sha256(f"relay-sila-test:{handle}".encode()).digest()
+    area = 100 + int.from_bytes(digits[:4]) % 798
+    if area >= 666:
+        area += 1
+    group = 1 + int.from_bytes(digits[4:8]) % 99
+    serial = 1 + int.from_bytes(digits[8:12]) % 9999
+    test_identity = f"{area:03d}{group:02d}{serial:04d}"
     return post("register", f"Bearer {token}", {"user_handle": handle},
                 address={"street_address_1": "123 Main Street", "city": "Portland",
                          "state": "OR", "country": "US", "postal_code": "97204"},
-                identity={"identity_alias": "SSN", "identity_value": "123452222"},
+                identity={"identity_alias": "SSN", "identity_value": test_identity},
                 contact={"phone": "503-555-0100", "email": f"{handle}@example.com"},
                 entity={"first_name": "IND", "last_name": "CVI 10",
                         "birthdate": "1990-01-01", "type": "individual"})
