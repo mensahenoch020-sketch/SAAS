@@ -124,12 +124,11 @@ def flow_uuid():
 
 
 def register_test_customer(token, handle):
-    # This fixture deliberately uses a reserved phone and unassignable SSN prefix.
-    test_ssn = f"000{int(handle[5:], 16) % 1000000:06d}"
+    # Use Sila’s published individual registration example for the sandbox operator fixture.
     return post("register", f"Bearer {token}", {"user_handle": handle},
                 address={"street_address_1": "123 Main Street", "city": "Portland",
                          "state": "OR", "country": "US", "postal_code": "97204"},
-                identity={"identity_alias": "SSN", "identity_value": test_ssn},
+                identity={"identity_alias": "SSN", "identity_value": "123452222"},
                 contact={"phone": "503-555-0100", "email": f"{handle}@example.com"},
                 entity={"first_name": "IND", "last_name": "CVI 10",
                         "birthdate": "1990-01-01", "type": "individual"})
