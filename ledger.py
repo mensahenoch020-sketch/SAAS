@@ -257,8 +257,10 @@ def dashboard(rows, events, peer_rows, peer_balance, user, error, token, view, s
         sandbox_controls = f'<p>{escape(stage_message)}</p>'
         if button:
             action, label = button
+            sample_button = ('<button class="secondary" name="action" value="sila_sample">'
+                             'Run Sila registration sample</button>') if stage == "new" else ""
             sandbox_controls += (f'<form class="form" method="post">{fields(uuid4().hex, token)}'
-                                 f'<button name="action" value="{action}">{label}</button></form>')
+                                 f'<button name="action" value="{action}">{label}</button>{sample_button}</form>')
     settings = f"""<section class="panel"><h2>Profile</h2>
 <dl class="details"><dt>Sign-in email</dt><dd>{escape(user["email"])}</dd><dt>Wallet currency</dt><dd>USD</dd></dl></section>
 <section class="panel"><h2>Privacy</h2>{notice}

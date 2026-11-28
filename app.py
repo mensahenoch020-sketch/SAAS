@@ -273,6 +273,8 @@ def advance_sila_customer(user_id, action):
         customer = db.execute("SELECT * FROM sila_test_customers WHERE user_id = ?", (user_id,)).fetchone()
         state = customer["state"] if customer else "new"
         handle = customer["handle"] if customer else f"relay{user_id[:20]}"
+        if action == "sila_sample" and state != "new":
+            raise ValueError("Use the Sila sample only before starting registration for this test customer.")
         if action == "sila_check":
             if state not in {"verification_submitting", "verification_requested", "pending", "documents_required", "review"}:
                 raise ValueError("Start sandbox verification before checking its status.")
@@ -296,7 +298,7 @@ def advance_sila_customer(user_id, action):
     elif state == "new":
         prior, next_state = "registration_submitting", "registered"
         try:
-            sila.register_test_customer(token, handle)
+            sila.register_test_customer(token, handle, use_sila_sample=action == "sila_sample")
         except sila.SilaError as exc:
             if exc.before_registration or exc.status in {400, 401, 403, 422, 429}:
                 with closing(ledger.connect(USERS)) as db, db:
@@ -339,14 +341,15 @@ def workspace():
             return update_settings(user, request.form)
         except ValueError as exc:
             view, error = "settings", str(exc)
-    elif request.method == "POST" and request.form.get("action") in {"sila_advance", "sila_check"}:
+    elif request.method == "POST" and request.form.get("action") in {"sila_advance", "sila_check", "sila_sample"}:
         if not sila_operator(user):
             abort(403)
         try:
             advance_sila_customer(user_id, request.form["action"])
             return redirect("/?view=settings", code=303)
         except ValueError as exc:
-            view, error = "settings", str(exc)
+            prefix = "Sila sample registration. " if request.form["action"] == "sila_sample" else ""
+            view, error = "settings", prefix + str(exc)
     elif request.method == "POST" and view == "export":
         abort(405)
     with closing(ledger.connect(DATA / f"{user_id}.sqlite3")) as db:

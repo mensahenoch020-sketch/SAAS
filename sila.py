@@ -177,13 +177,14 @@ def registration_error_details(exc, echoes):
     return details or " The provider did not return a recognized validation reason."
 
 
-def post(path, authorization, header_fields=None, **body):
+def post(path, authorization, header_fields=None, *, include_version=True, **body):
     header = {
         "created": int(time()),
         "app_handle": os.getenv("SILA_APP_HANDLE", "").strip(),
-        "version": "0.2",
         "reference": str(uuid4()),
     }
+    if include_version:
+        header["version"] = "0.2"
     header.update(header_fields or {})
     request = Request(f"{BASE}/{path}", data=json.dumps({"header": header, **body}).encode(),
                       headers={"Authorization": authorization, "Content-Type": "application/json",
@@ -241,7 +242,7 @@ def flow_uuid():
         raise SilaError("Set SILA_KYC_FLOW_UUID to your approved Sandbox Flow UUID.") from None
 
 
-def register_test_customer(token, handle):
+def register_test_customer(token, handle, *, use_sila_sample=False):
     authorization = f"Bearer {token}"
     customer_header = {"user_handle": handle}
     test_email = f"{handle}@example.com"
@@ -263,6 +264,17 @@ def register_test_customer(token, handle):
         ):
             return
         raise SilaError("Sila Sandbox already uses this handle for a different record.", before_registration=True)
+    if use_sila_sample:
+        # Register (individual) from Sila's JWT Postman collection. The handle
+        # and email stay unique to this test customer so we can recover retries.
+        post("register", authorization, customer_header, include_version=False,
+             address={"address_alias": "Home", "street_address_1": "123 NW 1st Ave.", "city": "Portland",
+                      "state": "OR", "country": "US", "postal_code": "97200"},
+             identity={"identity_alias": "SSN", "identity_value": "123-45-2222"},
+             contact={"phone": "1231231234", "email": test_email},
+             entity={"entity_name": "Postman User", "first_name": "Postman", "last_name": "User",
+                     "birthdate": "1990-01-31"})
+        return
     # Sila requires separate test identities. Generate a stable, valid-format value
     # from the test handle so a retry reuses the same synthetic identity.
     digits = sha256(f"relay-sila-test:{handle}".encode()).digest()
