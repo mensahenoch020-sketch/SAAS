@@ -46,6 +46,11 @@ The test uses Dwolla Sandbox balances exclusively. Relay Wallet's customer
 payment screens continue to use the local simulator. The test covers neither
 ACH bank linking and settlement nor cards.
 
+When any of the Dwolla variables above are set, Settings uses Dwolla Sandbox
+and disables Sila checks and test actions. You can remove the old `SILA_`
+variables from the Relay Wallet service in Railway. Keep `DATA_DIR` and the
+existing volume for your Relay Wallet accounts and activity.
+
 ## Check the Sila Sandbox connection
 
 Create an app in the Sila Console with **Sandbox** selected. In Railway's

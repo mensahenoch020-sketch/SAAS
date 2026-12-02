@@ -248,6 +248,12 @@ def post(path, authorization, header_fields=None, *, include_version=True, **bod
     raise SilaError(f"Sila Sandbox did not confirm {path}.")
 
 
+def configured():
+    return any(os.getenv(name, "").strip() for name in (
+        "SILA_CLIENT_ID", "SILA_CLIENT_SECRET", "SILA_APP_HANDLE", "SILA_TEST_OPERATOR_EMAIL",
+    ))
+
+
 def access_token():
     client_id = os.getenv("SILA_CLIENT_ID", "").strip()
     secret = os.getenv("SILA_CLIENT_SECRET", "").strip()

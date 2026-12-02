@@ -337,7 +337,10 @@ def workspace():
         return redirect("/login", code=303)
     if view not in {*ledger.VIEWS, "export"}:
         abort(404)
-    dwolla_config = dwolla.configuration(user)
+    use_dwolla = dwolla.configured()
+    use_sila = not use_dwolla and sila.configured()
+    can_test_sila = use_sila and sila_operator(user)
+    dwolla_config = dwolla.configuration(user) if use_dwolla else None
     error = ""
     if request.method == "POST" and request.form.get("action") in {"privacy", "password"}:
         try:
@@ -345,7 +348,7 @@ def workspace():
         except ValueError as exc:
             view, error = "settings", str(exc)
     elif request.method == "POST" and request.form.get("action") in {"sila_advance", "sila_check", "sila_sample"}:
-        if not sila_operator(user):
+        if not can_test_sila:
             abort(403)
         try:
             advance_sila_customer(user_id, request.form["action"])
@@ -396,8 +399,8 @@ def workspace():
     return ledger.dashboard(
         rows, events, peers, peer_balance(peers, user_id), user, error, csrf_token(), view,
         request.args.get("saved") == "1",
-        sila.connection_status() if view == "settings" else "",
-        sila_customer(user_id) if view == "settings" and sila_operator(user) else None,
-        sila_operator(user),
-        dwolla.panel(USERS, dwolla_config, csrf_token()) if view == "settings" else "",
+        sila.connection_status() if view == "settings" and use_sila else "",
+        sila_customer(user_id) if view == "settings" and can_test_sila else None,
+        can_test_sila,
+        dwolla.panel(USERS, dwolla_config, csrf_token()) if view == "settings" and use_dwolla else "",
     ), 400 if error else 200

@@ -262,6 +262,10 @@ def dashboard(rows, events, peer_rows, peer_balance, user, error, token, view, s
                              'Run Sila registration sample</button>') if stage == "new" else ""
             sandbox_controls += (f'<form class="form" method="post">{fields(uuid4().hex, token)}'
                                  f'<button name="action" value="{action}">{label}</button>{sample_button}</form>')
+    sila_panel = ""
+    if sila_status:
+        sila_panel = f"""<section class="panel"><h2>Sila Sandbox connection</h2><p>{escape(sila_status)}</p>
+<p>Deposits and withdrawals currently use Relay Wallet simulation.</p>{sandbox_controls}</section>"""
     settings = f"""<section class="panel"><h2>Profile</h2>
 <dl class="details"><dt>Sign-in email</dt><dd>{escape(user["email"])}</dd><dt>Wallet currency</dt><dd>USD</dd></dl></section>
 <section class="panel"><h2>Privacy</h2>{notice}
@@ -275,9 +279,7 @@ def dashboard(rows, events, peer_rows, peer_balance, user, error, token, view, s
 <label>Confirm new password <input name="confirm" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
 <button name="action" value="password">Change password</button></form></section>
 <section class="panel"><h2>Documents</h2><a class="button secondary" href="/?view=export">Download test activity CSV</a></section>
-{dwolla_panel}
-<section class="panel"><h2>Sila Sandbox connection</h2><p>{escape(sila_status)}</p>
-<p>Deposits and withdrawals currently use Relay Wallet simulation.</p>{sandbox_controls}</section>"""
+{dwolla_panel}{sila_panel}"""
     activity = f"""<section class="panel"><div class="section-header"><h2>Transactions</h2><a href="/?view=export">Download CSV</a></div><div class="scroll"><table><thead>
 <tr><th>Type</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
 <tbody>{''.join(activity) or '<tr><td colspan="4">No transactions yet.</td></tr>'}</tbody></table></div></section>

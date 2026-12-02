@@ -42,6 +42,12 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def configured():
+    return any(os.getenv(name, "").strip() for name in (
+        "DWOLLA_SANDBOX_KEY", "DWOLLA_SANDBOX_SECRET", "DWOLLA_TEST_OPERATOR_EMAIL",
+    ))
+
+
 def configuration(user):
     if user["email"] != os.getenv("DWOLLA_TEST_OPERATOR_EMAIL", "").strip().lower():
         return None
@@ -202,7 +208,9 @@ def run_test(database, config):
 
 def panel(database, config, token):
     if not config:
-        return ""
+        return ('<section class="panel"><h2>Dwolla Sandbox</h2>'
+                '<p>To run the test, sign in with the Relay Wallet email set in Railway as '
+                '<code>DWOLLA_TEST_OPERATOR_EMAIL</code>.</p></section>')
     key, secret, run = config
     if not key or not secret:
         return ('<section class="panel"><h2>Dwolla Sandbox</h2>'
