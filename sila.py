@@ -115,7 +115,27 @@ def masked_diagnostic(message, echoes):
     return " ".join(tokens) if any(token != "[redacted]" for token in tokens) else ""
 
 
-def registration_error_details(exc, echoes):
+def invalid_field_diagnostic(message, echoes, protected_values):
+    # Preserve short, plain field labels in this specific sandbox error.
+    # Known request values become field names, and credential-like values
+    # fall back to the usual masking.
+    match = re.fullmatch(r"(.{1,64}?)\s+is invalid[.!]?", message.strip(), re.IGNORECASE)
+    if not match:
+        return ""
+    subject = match[1].strip(FIELD_WRAPPERS)
+    subject_key = subject.casefold()
+    if any(value and (value in subject_key or (len(subject_key) >= 4 and subject_key in value))
+           for value in protected_values):
+        return "[redacted] is invalid."
+    field = echoes.get(subject_key) or registration_field(subject)
+    if field:
+        return f"{field} is invalid."
+    if re.fullmatch(r"[A-Za-z][A-Za-z_-]{0,23}(?: [A-Za-z][A-Za-z_-]{0,23}){0,5}", subject):
+        return f"{subject} is invalid."
+    return "[redacted] is invalid."
+
+
+def registration_error_details(exc, echoes, authorization):
     try:
         data = json.loads(exc.read(16384))
     except (ValueError, OSError, TimeoutError):
@@ -159,11 +179,25 @@ def registration_error_details(exc, echoes):
             details += f" {explanation}"
             break
     else:
-        for message in messages:
-            excerpt = masked_diagnostic(message, echoes)
-            if excerpt:
-                details += f" Provider detail (masked): {excerpt}"
-                break
+        protected_values = (
+            authorization.casefold(),
+            authorization.partition(" ")[2].casefold(),
+            os.getenv("SILA_CLIENT_ID", "").strip().casefold(),
+            os.getenv("SILA_CLIENT_SECRET", "").strip().casefold(),
+            os.getenv("SECRET_KEY", "").strip().casefold(),
+        )
+        diagnostics = [invalid_field_diagnostic(message, echoes, protected_values) for message in messages]
+        diagnostics = [message for message in diagnostics if message]
+        if diagnostics:
+            diagnostic = next((message for message in diagnostics if not message.startswith("[redacted]")),
+                              diagnostics[0])
+            details += f" Provider validation: {diagnostic}"
+        else:
+            for message in messages:
+                excerpt = masked_diagnostic(message, echoes)
+                if excerpt:
+                    details += f" Provider detail (masked): {excerpt}"
+                    break
     headers = exc.headers or {}
     for reference in (data.get("sila_reference_id"), headers.get("x-sila-reference-id"), headers.get("x-request-id")):
         if isinstance(reference, str) and re.fullmatch(
@@ -197,7 +231,7 @@ def post(path, authorization, header_fields=None, *, include_version=True, **bod
             status = exc.code
             details = ""
             if path == "register" and status == 400:
-                details = registration_error_details(exc, registration_echoes(header, body))
+                details = registration_error_details(exc, registration_echoes(header, body), authorization)
                 details += f" Relay request reference: {header['reference']}."
         raise SilaError(f"Sila Sandbox returned HTTP {status} for {path}.{details}", status) from None
     except (URLError, TimeoutError, ValueError):
