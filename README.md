@@ -45,6 +45,11 @@ supplies a synthetic fixture to Sila. You can manually check verification
 status after a few minutes. This step uses Sila Sandbox only and does not link
 a bank account, initiate an ACH transfer, or change your simulated balances.
 
+To test with a deliverable contact email, set `SILA_TEST_CONTACT_EMAIL` to a
+dedicated mailbox or alias you control. Only the Sandbox registration request
+uses this mailbox. The account you sign in with is configured separately by
+`SILA_TEST_OPERATOR_EMAIL`.
+
 ## Try manual ACH
 
 1. Open **Add money** and choose **ACH debit funding**. Enter routing number

@@ -245,7 +245,13 @@ def flow_uuid():
 def register_test_customer(token, handle, *, use_sila_sample=False):
     authorization = f"Bearer {token}"
     customer_header = {"user_handle": handle}
-    test_email = f"{handle}@example.com"
+    default_email = f"{handle}@example.com"
+    test_email = os.getenv("SILA_TEST_CONTACT_EMAIL", "").strip() or default_email
+    if len(test_email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", test_email):
+        raise SilaError(
+            "Set SILA_TEST_CONTACT_EMAIL to a valid test mailbox in Railway.",
+            before_registration=True,
+        )
     try:
         availability = post("check_handle", authorization, customer_header, message="header_msg")
         if availability["success"] is False:
@@ -256,11 +262,13 @@ def register_test_customer(token, handle, *, use_sila_sample=False):
         ) from None
     if availability["success"] is False:
         emails = customer.get("emails")
+        expected_emails = {test_email.casefold(), default_email.casefold()}
         if (
             customer.get("user_handle") == handle
             and customer.get("entity_type") == "individual"
             and isinstance(emails, list)
-            and any(isinstance(entry, dict) and entry.get("email") == test_email for entry in emails)
+            and any(isinstance(entry, dict) and isinstance(entry.get("email"), str)
+                    and entry["email"].casefold() in expected_emails for entry in emails)
         ):
             return
         raise SilaError("Sila Sandbox already uses this handle for a different record.", before_registration=True)
