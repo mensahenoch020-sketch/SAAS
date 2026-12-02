@@ -15,6 +15,7 @@ from uuid import uuid4
 from flask import Flask, Response, abort, redirect, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
+import dwolla
 import ledger
 import sila
 
@@ -51,6 +52,7 @@ with closing(ledger.connect(USERS)) as db, db:
 
 
 with closing(ledger.connect(USERS)) as db:
+    db.execute(dwolla.SCHEMA)
     db.execute("""
         CREATE TABLE IF NOT EXISTS sila_test_customers (
             user_id TEXT PRIMARY KEY REFERENCES users(id),
@@ -335,6 +337,7 @@ def workspace():
         return redirect("/login", code=303)
     if view not in {*ledger.VIEWS, "export"}:
         abort(404)
+    dwolla_config = dwolla.configuration(user)
     error = ""
     if request.method == "POST" and request.form.get("action") in {"privacy", "password"}:
         try:
@@ -350,6 +353,14 @@ def workspace():
         except ValueError as exc:
             prefix = "Sila sample registration. " if request.form["action"] == "sila_sample" else ""
             view, error = "settings", prefix + str(exc)
+    elif request.method == "POST" and request.form.get("action") == "dwolla_test":
+        if not dwolla_config:
+            abort(403)
+        try:
+            dwolla.run_test(USERS, dwolla_config)
+            return redirect("/?view=settings", code=303)
+        except ValueError as exc:
+            view, error = "settings", str(exc)
     elif request.method == "POST" and view == "export":
         abort(405)
     with closing(ledger.connect(DATA / f"{user_id}.sqlite3")) as db:
@@ -387,5 +398,6 @@ def workspace():
         request.args.get("saved") == "1",
         sila.connection_status() if view == "settings" else "",
         sila_customer(user_id) if view == "settings" and sila_operator(user) else None,
-        sila_operator(user)
+        sila_operator(user),
+        dwolla.panel(USERS, dwolla_config, csrf_token()) if view == "settings" else "",
     ), 400 if error else 200

@@ -22,6 +22,30 @@ eligible-card payouts. **Use sample details only. No real funds move.**
 5. Click **Create account** and use a password of at least 12 characters.
    You can then open your workspace from any browser using that account.
 
+## Run the Dwolla Sandbox transfer test
+
+1. In [Dwolla Sandbox Applications](https://dashboard-sandbox.dwolla.com/applications-legacy),
+   find the Key and Secret for your Dwolla Balance sandbox app. Confirm your
+   Dwolla Sandbox email if you have yet to verify it.
+2. In the Relay Wallet service in Railway, add these under **Variables**.
+
+   ```dotenv
+   DWOLLA_SANDBOX_KEY=your_dwolla_sandbox_key
+   DWOLLA_SANDBOX_SECRET=your_dwolla_sandbox_secret
+   DWOLLA_TEST_OPERATOR_EMAIL=your_relay_wallet_sign_in_email
+   ```
+
+3. Deploy the changes. Sign in to Relay Wallet using the operator email, open
+   **Settings**, and click **Run Dwolla sandbox test**. The test creates two
+   synthetic customers, funds the sender with $1.00 from the Dwolla Sandbox
+   starter balance, and sends $1.00 from the sender to the recipient.
+4. Look for **Status processed** and the Dwolla transfer ID. If the status is
+   pending, click **Check transfer status**. Rechecking uses the saved transfer.
+
+The test uses Dwolla Sandbox balances exclusively. Relay Wallet's customer
+payment screens continue to use the local simulator. The test covers neither
+ACH bank linking and settlement nor cards.
+
 ## Check the Sila Sandbox connection
 
 Create an app in the Sila Console with **Sandbox** selected. In Railway's

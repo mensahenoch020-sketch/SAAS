@@ -162,7 +162,8 @@ def brand():
     return f'<div class="brand"><span class="brand-mark">{icon("wallet")}</span>Relay Wallet</div>'
 
 
-def dashboard(rows, events, peer_rows, peer_balance, user, error, token, view, saved, sila_status, sila_customer, sila_operator):
+def dashboard(rows, events, peer_rows, peer_balance, user, error, token, view, saved,
+              sila_status, sila_customer, sila_operator, dwolla_panel=""):
     user_id = user["id"]
     display_amount = (lambda _: "••••") if user["hide_balances"] else money
     available, incoming, reserved = balances(rows)
@@ -274,6 +275,7 @@ def dashboard(rows, events, peer_rows, peer_balance, user, error, token, view, s
 <label>Confirm new password <input name="confirm" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
 <button name="action" value="password">Change password</button></form></section>
 <section class="panel"><h2>Documents</h2><a class="button secondary" href="/?view=export">Download test activity CSV</a></section>
+{dwolla_panel}
 <section class="panel"><h2>Sila Sandbox connection</h2><p>{escape(sila_status)}</p>
 <p>Deposits and withdrawals currently use Relay Wallet simulation.</p>{sandbox_controls}</section>"""
     activity = f"""<section class="panel"><div class="section-header"><h2>Transactions</h2><a href="/?view=export">Download CSV</a></div><div class="scroll"><table><thead>
