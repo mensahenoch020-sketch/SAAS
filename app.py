@@ -356,11 +356,15 @@ def workspace():
         except ValueError as exc:
             prefix = "Sila sample registration. " if request.form["action"] == "sila_sample" else ""
             view, error = "settings", prefix + str(exc)
-    elif request.method == "POST" and request.form.get("action") == "dwolla_test":
+    elif request.method == "POST" and request.form.get("action") in {"dwolla_test", *dwolla.ACH_ACTIONS}:
         if not dwolla_config:
             abort(403)
         try:
-            dwolla.run_test(USERS, dwolla_config)
+            action = request.form["action"]
+            if action == "dwolla_test":
+                dwolla.run_test(USERS, dwolla_config)
+            else:
+                dwolla.run_ach_test(USERS, dwolla_config, action, request.form)
             return redirect("/?view=settings", code=303)
         except ValueError as exc:
             view, error = "settings", str(exc)

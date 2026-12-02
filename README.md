@@ -42,14 +42,30 @@ eligible-card payouts. **Use sample details only. No real funds move.**
 4. Look for **Status processed** and the Dwolla transfer ID. If the status is
    pending, click **Check transfer status**. Rechecking uses the saved transfer.
 
-The test uses Dwolla Sandbox balances exclusively. Relay Wallet's customer
-payment screens continue to use the local simulator. The test covers neither
-ACH bank linking and settlement nor cards.
+The balance test uses Dwolla Sandbox balances exclusively. Relay Wallet's
+customer payment screens use the local simulator.
 
 When any of the Dwolla variables above are set, Settings uses Dwolla Sandbox
 and disables Sila checks and test actions. You can remove the old `SILA_`
 variables from the Relay Wallet service in Railway. Keep `DATA_DIR` and the
 existing volume for your Relay Wallet accounts and activity.
+
+### Run the Dwolla Sandbox manual ACH test
+
+1. In **Settings**, wait for the Dwolla balance test to show **Status processed**.
+   Under **Manual ACH test**, enter the sample routing and account numbers shown
+   there, then click **Link test bank**. This uses the existing test sender and
+   accepts the displayed sample details.
+2. Click **Verify test bank**. Relay Wallet initiates micro-deposits and verifies
+   the bank with sandbox amounts.
+3. Click **Start $1 ACH deposit**. If Dwolla shows **pending**, click
+   **Process bank transfers** in the [Dwolla Sandbox dashboard](https://dashboard-sandbox.dwolla.com/),
+   then return to Relay Wallet and click **Check ACH status**. This dashboard
+   action can process other pending sandbox transfers. [Dwolla Sandbox guide](https://developers.dwolla.com/docs/testing#simulate-bank-transfer-processing)
+4. After the deposit shows **processed**, click **Start $1 ACH payout**. If the
+   payout is pending, repeat the dashboard processing and click **Check ACH status**.
+   **Manual ACH test complete** appears once Dwolla reports both transfers as
+   **processed**. Keep both transfer IDs for verification.
 
 ## Check the Sila Sandbox connection
 
@@ -79,7 +95,7 @@ dedicated mailbox or alias you control. Only the Sandbox registration request
 uses this mailbox. The account you sign in with is configured separately by
 `SILA_TEST_OPERATOR_EMAIL`.
 
-## Try manual ACH
+## Try manual ACH in the local simulator
 
 1. Open **Add money** and choose **ACH debit funding**. Enter routing number
    `110000000`, account number `000123456789`, and amount `25.00`. Read the
