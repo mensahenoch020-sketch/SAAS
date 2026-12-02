@@ -163,7 +163,7 @@ def brand():
 
 
 def dashboard(rows, events, peer_rows, peer_balance, user, error, token, view, saved,
-              sila_status, sila_customer, sila_operator, dwolla_panel=""):
+              sila_status, sila_customer, sila_operator, dwolla_panel="", *, local_history=False, provider=False):
     user_id = user["id"]
     display_amount = (lambda _: "••••") if user["hide_balances"] else money
     available, incoming, reserved = balances(rows)
@@ -191,7 +191,6 @@ def dashboard(rows, events, peer_rows, peer_balance, user, error, token, view, s
                         f'<td>{controls}</td></tr>')
     history = "".join(f'<li>{event["created"]} UTC · {event["transfer"][:12]} · '
                       f'{event["status"].title()}</li>' for event in events)
-    alert = f'<p role="alert">{escape(error)}</p>' if error else ""
     recent = "".join(activity[:4]) or '<tr><td colspan="4">No transactions yet.</td></tr>'
     overview = f"""<section class="panel"><h2>Move money</h2>
 <p>Fund your balance, send to another user, or create a payout.</p>
@@ -280,13 +279,26 @@ def dashboard(rows, events, peer_rows, peer_balance, user, error, token, view, s
 <button name="action" value="password">Change password</button></form></section>
 <section class="panel"><h2>Documents</h2><a class="button secondary" href="/?view=export">Download test activity CSV</a></section>
 {dwolla_panel}{sila_panel}"""
-    activity = f"""<section class="panel"><div class="section-header"><h2>Transactions</h2><a href="/?view=export">Download CSV</a></div><div class="scroll"><table><thead>
+    archive = '<p class="wallet-archive"><a href="/?view=activity">Back to Dwolla activity</a></p>' if local_history else ""
+    export_url = "/?view=export&amp;engine=local" if local_history else "/?view=export"
+    activity = f"""{archive}<section class="panel"><div class="section-header"><h2>Transactions</h2><a href="{export_url}">Download CSV</a></div><div class="scroll"><table><thead>
 <tr><th>Type</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
 <tbody>{''.join(activity) or '<tr><td colspan="4">No transactions yet.</td></tr>'}</tbody></table></div></section>
 <section class="panel"><h2>Activity log</h2>{f'<ol class="entries">{history}</ol>' if history else '<p>No activity yet.</p>'}</section>
 <section class="panel"><h2>Transfers between users</h2>{peers}</section>"""
-    title = VIEWS[view][0]
     content = {"overview": overview, "send": send, "payments": payments, "withdraw": payments, "activity": activity, "settings": settings}[view]
+    cards = f'''<div class="balances" aria-label="USD balances">
+<article class="balance primary"><span>{icon("wallet")} Available balance</span><strong>{display_amount(available)}</strong><small>USD wallet</small></article>
+<article class="balance"><span>{icon("clock")} Incoming pending</span><strong>{display_amount(incoming)}</strong></article>
+<article class="balance"><span>{icon("lock")} Reserved for payouts</span><strong>{display_amount(reserved)}</strong></article>
+</div>'''
+    return layout(view, token, error, (cards if view != "settings" else "") + content,
+                  "Dwolla Sandbox" if provider else "Simulation · USD", provider=provider)
+
+
+def layout(view, token, error, content, mode="Simulation · USD", provider=False):
+    title = VIEWS[view][0]
+    alert = f'<p role="alert">{escape(error)}</p>' if error else ""
     links = []
     for name, (label, glyph) in VIEWS.items():
         current = ' aria-current="page"' if view == name else ""
@@ -297,17 +309,12 @@ def dashboard(rows, events, peer_rows, peer_balance, user, error, token, view, s
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · Relay Wallet</title>
 <link rel="stylesheet" href="/static/app.css"><script src="/static/wallet.js" defer></script></head>
-<body class="shell">
+<body class="shell{' wallet-shell' if provider else ''}">
 <aside class="sidebar">{brand()}<nav aria-label="Main navigation">{''.join(links)}</nav>
 <form class="logout" method="post" action="/logout">
 <input type="hidden" name="token" value="{escape(token)}">
 <button class="sign-out">{icon("exit")} Sign out</button></form></aside>
 <main class="workspace">
-<header class="page-top"><h1>{escape(title)}</h1><span class="mode">Simulation · USD</span></header>
-{alert}
-<div class="balances" aria-label="USD balances">
-<article class="balance primary"><span>{icon("wallet")} Available balance</span><strong>{display_amount(available)}</strong><small>USD wallet</small></article>
-<article class="balance"><span>{icon("clock")} Incoming pending</span><strong>{display_amount(incoming)}</strong></article>
-<article class="balance"><span>{icon("lock")} Reserved for payouts</span><strong>{display_amount(reserved)}</strong></article>
-</div>{content}
+<header class="page-top"><h1>{escape(title)}</h1><span class="mode">{escape(mode)}</span></header>
+{alert}{content}
 </main></body></html>"""

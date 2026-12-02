@@ -44,6 +44,12 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class SandboxHTTPError(ValueError):
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.status = status
+
+
 def configured():
     return any(os.getenv(name, "").strip() for name in (
         "DWOLLA_SANDBOX_KEY", "DWOLLA_SANDBOX_SECRET", "DWOLLA_TEST_OPERATOR_EMAIL",
@@ -116,7 +122,7 @@ class Sandbox:
                 guidance = "Check that the Key and Secret came from the same Sandbox application."
             elif exc.code == 409:
                 guidance = "Wait a moment, then run the test again to check the existing request."
-            raise ValueError(f"Dwolla could not {step} (HTTP {exc.code}). {guidance}".strip()) from None
+            raise SandboxHTTPError(f"Dwolla could not {step} (HTTP {exc.code}). {guidance}".strip(), exc.code) from None
         except (URLError, OSError):
             raise ValueError(f"Dwolla did not respond while trying to {step}. Run the test again to resume.") from None
         except ValueError:

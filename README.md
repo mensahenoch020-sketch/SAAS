@@ -67,6 +67,28 @@ existing volume for your Relay Wallet accounts and activity.
    **Manual ACH test complete** appears once Dwolla reports both transfers as
    **processed**. Keep both transfer IDs for verification.
 
+### Try the customer wallet screens
+
+The Dwolla Sandbox Key and Secret also connect **Overview**, **Add money**,
+**Withdraw**, **Send money**, and **Activity**. Each Relay Wallet sign-in has
+its own Dwolla Sandbox customer and balance. Click **Activate sandbox wallet**
+to create that customer with sample details.
+
+- Under **Add money**, type the displayed sample numbers and link the test
+  bank. Click **Verify test bank**, then submit a deposit with an amount.
+- Pending ACH transfers are visible in **Activity**. Use **Process Bank
+  Transfers** in the Dwolla Sandbox Dashboard and click **Check status** on
+  the transaction in Relay Wallet. Once funded, use **Withdraw** to send
+  funds back to the linked bank.
+- For a wallet-to-wallet transfer, activate a second Relay Wallet account
+  and enter its Relay Wallet sign-in email on **Send money**. The shared
+  transfer reference appears in both users' Activity views.
+- **Activity → View simulator history** opens older local transactions. Use
+  the CSV link on the relevant activity screen to export its transactions.
+
+These screens use Dwolla Sandbox and sample data. Live payments and card
+funding require separate integrations and provider approval.
+
 ## Check the Sila Sandbox connection
 
 Create an app in the Sila Console with **Sandbox** selected. In Railway's

@@ -18,6 +18,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import dwolla
 import ledger
 import sila
+import wallet
 
 DATA = Path(os.environ["DATA_DIR"])
 DATA.mkdir(parents=True, exist_ok=True)
@@ -53,6 +54,7 @@ with closing(ledger.connect(USERS)) as db, db:
 
 with closing(ledger.connect(USERS)) as db:
     db.execute(dwolla.SCHEMA)
+    db.executescript(wallet.SCHEMA)
     db.execute("""
         CREATE TABLE IF NOT EXISTS sila_test_customers (
             user_id TEXT PRIMARY KEY REFERENCES users(id),
@@ -248,14 +250,30 @@ def transaction_export(rows, peers, user_id):
         sent = row["sender"] == user_id
         entries.append((row["created"], row["id"], "Wallet transfer sent" if sent else "Wallet transfer received",
                         -row["cents"] if sent else row["cents"], "settled"))
+    return csv_export(entries, "Simulation", "relay-wallet-test-activity.csv")
+
+
+def csv_export(entries, environment, filename):
     output = StringIO()
     writer = csv.writer(output)
     writer.writerow(("Date (UTC)", "Reference", "Type", "Amount (USD)", "Status", "Environment"))
     for date, reference, kind, cents, status in sorted(entries, reverse=True):
         value = ledger.money(abs(cents)).replace("$", "").replace(",", "")
-        writer.writerow((date, reference, kind, ("-" if cents < 0 else "") + value, status, "Simulation"))
+        writer.writerow((date, reference, kind, ("-" if cents < 0 else "") + value, status, environment))
     return Response(output.getvalue(), mimetype="text/csv",
-                    headers={"Content-Disposition": 'attachment; filename="relay-wallet-test-activity.csv"'})
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def sandbox_export(user_id, key):
+    owner = wallet.wallet_id(user_id, key)
+    entries = []
+    for row in wallet.activity(USERS, owner):
+        received = owner == row["recipient"]
+        incoming = received or row["kind"] == "deposit"
+        reference = row["path"].rsplit("/", 1)[-1] if row["path"] else row["id"]
+        entries.append((row["created"], reference, wallet.label(row, received),
+                        row["cents"] if incoming else -row["cents"], row["status"]))
+    return csv_export(entries, "Dwolla Sandbox", "relay-wallet-sandbox-activity.csv")
 
 
 def sila_operator(user):
@@ -338,6 +356,9 @@ def workspace():
     if view not in {*ledger.VIEWS, "export"}:
         abort(404)
     use_dwolla = dwolla.configured()
+    wallet_keys = wallet.credentials()
+    use_wallet = any(wallet_keys)
+    local_history = view in {"activity", "export"} and request.args.get("engine") == "local"
     use_sila = not use_dwolla and sila.configured()
     can_test_sila = use_sila and sila_operator(user)
     dwolla_config = dwolla.configuration(user) if use_dwolla else None
@@ -368,8 +389,32 @@ def workspace():
             return redirect("/?view=settings", code=303)
         except ValueError as exc:
             view, error = "settings", str(exc)
+    elif request.method == "POST" and request.form.get("action") in wallet.ACTIONS:
+        if not use_wallet or local_history or view not in wallet.VIEWS:
+            abort(405)
+        action = request.form["action"]
+        try:
+            wallet.perform(USERS, user, action, request.form, wallet_keys)
+            destination = view if action in {"wallet_open", "wallet_link", "wallet_verify"} else "activity"
+            return redirect(f"/?view={destination}", code=303)
+        except ValueError as exc:
+            error = str(exc)
+            kind = action.removeprefix("wallet_")
+            if kind in wallet.TRANSFER_VIEWS:
+                owner = wallet.wallet_id(user_id, wallet_keys[0])
+                saved_transfer = wallet.transfer_row(USERS, owner, request.form.get("id", ""))
+                view = "activity" if saved_transfer else wallet.TRANSFER_VIEWS[kind]
     elif request.method == "POST" and view == "export":
         abort(405)
+    if use_wallet and not local_history:
+        if view == "export":
+            return sandbox_export(user_id, wallet_keys[0])
+        if view in wallet.VIEWS:
+            if request.method == "POST" and not error:
+                abort(405)
+            content, error = wallet.page(USERS, user, view, wallet_keys, csrf_token(), error)
+            status = 400 if error and request.method == "POST" else 200
+            return ledger.layout(view, csrf_token(), error, content, "Dwolla Sandbox", provider=True), status
     with closing(ledger.connect(DATA / f"{user_id}.sqlite3")) as db:
         if not db.execute("PRAGMA user_version").fetchone()[0]:
             ledger.initialize(db)
@@ -392,7 +437,8 @@ def workspace():
                 view = {"send": "send", "add": "payments", "create": "withdraw"}.get(action, "activity")
             else:
                 destination = "send" if action == "send" else "activity"
-                return redirect(f"/?view={destination}", code=303)
+                archive_query = "&engine=local" if local_history else ""
+                return redirect(f"/?view={destination}{archive_query}", code=303)
         with db:
             db.execute("BEGIN")
             peers = peer_transfers(db, user_id)
@@ -407,4 +453,6 @@ def workspace():
         sila_customer(user_id) if view == "settings" and can_test_sila else None,
         can_test_sila,
         dwolla.panel(USERS, dwolla_config, csrf_token()) if view == "settings" and use_dwolla else "",
+        local_history=local_history and use_wallet,
+        provider=use_wallet and view == "settings",
     ), 400 if error else 200
